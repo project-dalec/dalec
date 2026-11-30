@@ -9,13 +9,15 @@ import (
 	"github.com/moby/buildkit/exporter/containerimage/exptypes"
 	gwclient "github.com/moby/buildkit/frontend/gateway/client"
 	"github.com/project-dalec/dalec"
+	"github.com/project-dalec/dalec/frontend"
+	"github.com/project-dalec/dalec/targets/linux/deb/ubuntu"
 	"gotest.tools/v3/assert"
 )
 
 func TestNamedImages(t *testing.T) {
 	for _, distro := range []string{"azlinux3", "jammy"} {
 		t.Run(distro, func(t *testing.T) {
-			for _, name := range []string{"primary", "tools", "dependent", "custom-base", "all", ""} {
+			for _, name := range []string{"primary", "tools", "dependent", "custom-base", "custom-base-dependent", "all", ""} {
 				t.Run("image="+name, func(t *testing.T) {
 					ctx := startTestSpan(baseCtx, t)
 					spec := namedImagesSpec(t, distro)
@@ -39,6 +41,32 @@ func TestNamedImages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNamedDebImageDefaultBase(t *testing.T) {
+	ctx := startTestSpan(baseCtx, t)
+	spec := namedImagesSpec(t, "jammy")
+	testEnv.RunTest(ctx, t, func(ctx context.Context, gwc gwclient.Client) {
+		packages := reqToState(ctx, gwc, newSolveRequest(
+			withSpec(ctx, t, &spec), withBuildTarget("jammy/deb"),
+		), t)
+		selected, err := spec.WithNamedImage("jammy", "dependent")
+		assert.NilError(t, err)
+		sOpt, err := frontend.SourceOptFromClient(ctx, gwc, nil)
+		assert.NilError(t, err)
+		cfg := *ubuntu.JammyConfig
+		cfg.BasePackages = nil
+		state := cfg.BuildContainer(ctx, gwc, sOpt, selected, "jammy", packages)
+		def, err := state.Marshal(ctx)
+		assert.NilError(t, err)
+		res := solveT(ctx, t, gwc, gwclient.SolveRequest{Definition: def.ToPB(), Evaluate: true})
+		assert.Equal(t, string(readFile(ctx, t, "/usr/bin/primary", res)), "primary")
+		assert.Equal(t, string(readFile(ctx, t, "/usr/bin/extra", res)), "extra")
+		ref, err := res.SingleRef()
+		assert.NilError(t, err)
+		_, err = ref.StatFile(ctx, gwclient.StatRequest{Path: "/usr/bin/tools"})
+		assert.Assert(t, err != nil, "the unselected unrelated package must not be installed")
+	})
 }
 
 func TestNamedImageUnknownTargets(t *testing.T) {
@@ -149,6 +177,11 @@ func namedImagesSpec(t *testing.T, distro string) dalec.Spec {
 						"/tools-link": {CheckOutput: dalec.CheckOutput{Equals: "tools"}},
 					},
 				}),
+			},
+			"custom-base-dependent": {
+				ImageConfig: dalec.ImageConfig{Entrypoint: "/custom-base-dependent", Base: base},
+				Packages:    []string{spec.Name + "-extra"},
+				Tests:       files(true, false, true),
 			},
 			"all": {
 				ImageConfig: dalec.ImageConfig{Entrypoint: "/all"},

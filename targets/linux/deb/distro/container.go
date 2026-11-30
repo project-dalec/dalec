@@ -51,13 +51,9 @@ func (c *Config) BuildContainer(ctx context.Context, client gwclient.Client, sOp
 		).Root()
 	}
 
-	install := InstallLocalPkg(debSt, true, opts...)
-	if input.ImagePackageRepo != nil {
-		install = installSelectedImagePackages(input)
-	}
 	return baseImg.With(installPackagesInContainer(input, []llb.RunOption{
 		dalec.WithMountedAptCache(input.Config.AptCachePrefix, opts...),
-		install,
+		InstallLocalPkg(input.SpecPackages, true, opts...),
 		aptProxyConfig(input.SOpt),
 	}))
 }
@@ -234,27 +230,14 @@ local_package_files=$(ls /spec-packages/*.deb)
 # We extract the second field (the filename).
 #
 # Local .deb paths are recognized as already-available and don't appear in
-# --print-uris output, so the filenames here are only remote deps.
-needed_packages=$(apt-get -o Dir::State::status="${rootfs}/var/lib/dpkg/status" \
+# --print-uris output, so the filenames here are only repository dependencies.
+needed_filenames=$(apt-get -o Dir::State::status="${rootfs}/var/lib/dpkg/status" \
     -o Dir::Cache::Archives=/tmp \
     --yes --print-uris install ${essential_packages} ${bootstrap_extra_packages} ${local_package_files} \
-    | grep '\.deb ')
-needed_filenames=$(printf '%s\n' "${needed_packages}" | awk '{print $2}')
+    | grep '\.deb ' | awk '{print $2}')
 
 mkdir -p "${rootfs}${apt_archives}"/partial
 cp ${local_package_files} "${rootfs}${apt_archives}"/
-
-# Apt's file transport can use local dependencies directly without copying them
-# into its download cache. Stage only those selected by the solver for extraction.
-printf '%s\n' "${needed_packages}" | while read -r uri filename rest; do
-    case "${uri}" in
-        "'file:/spec-package-repo/"*)
-            local_path=${uri#\'file:}
-            local_path=${local_path%\'}
-            cp "${local_path}" "${rootfs}${apt_archives}/${filename}"
-            ;;
-    esac
-done
 
 # Copy already-cached needed .deb files from the persistent apt cache into the
 # rootfs cache. This avoids picking up stale .deb files from previous unrelated

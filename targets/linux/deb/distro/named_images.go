@@ -42,29 +42,9 @@ func imageRepoMounts(input buildContainerInput) llb.RunOption {
 		return dalec.WithRunOptions()
 	}
 	config := llb.Scratch().File(llb.Mkfile("dalec-images.list", 0o644,
-		[]byte("deb [trusted=yes] file:/spec-package-repo ./\n")), input.Opts...)
+		[]byte("deb [trusted=yes] copy:/spec-package-repo ./\n")), input.Opts...)
 	return dalec.WithRunOptions(
 		llb.AddMount("/spec-package-repo", *input.ImagePackageRepo, llb.SourcePath("/repo"), llb.Readonly),
 		llb.AddMount("/etc/apt/sources.list.d/dalec-images.list", config, llb.SourcePath("dalec-images.list"), llb.Readonly),
-	)
-}
-
-func installSelectedImagePackages(input buildContainerInput) llb.RunOption {
-	const scriptData = `#!/bin/sh
-set -eu
-` + aptProxyConfigScript + `
-configure_apt_proxy
-trap cleanup_apt_proxy EXIT
-rm -f /var/lib/apt/lists/_*
-apt update
-apt install -y /spec-selected-packages/*.deb
-`
-	script := llb.Scratch().File(llb.Mkfile("install.sh", 0o755, []byte(scriptData)), input.Opts...)
-	return dalec.WithRunOptions(
-		imageRepoMounts(input),
-		llb.AddMount("/spec-selected-packages", input.SpecPackages, llb.Readonly),
-		llb.AddMount("/tmp/dalec/install-image-packages.sh", script, llb.SourcePath("install.sh"), llb.Readonly),
-		llb.Args([]string{"/tmp/dalec/install-image-packages.sh"}),
-		llb.AddEnv("DEBIAN_FRONTEND", "noninteractive"),
 	)
 }

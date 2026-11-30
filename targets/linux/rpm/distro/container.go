@@ -82,6 +82,7 @@ baseurl=file:///tmp/rpms
 enabled=1
 gpgcheck=0
 repo_gpgcheck=0
+metadata_expire=0
 `)), opts...)
 		repoPlatform := cfg.RepoPlatformConfig
 		if repoPlatform == nil {
