@@ -25,6 +25,12 @@ func (c *Config) BuildContainer(ctx context.Context, client gwclient.Client, sOp
 		Opts:         opts,
 	}
 
+	if selected := spec.GetImagePackages(); selected != nil {
+		repo := imagePackageRepo(input, selected)
+		input.ImagePackageRepo = &repo
+		input.SpecPackages = llb.Scratch().File(llb.Copy(repo, "/selected", "/", &llb.CopyInfo{CopyDirContentsOnly: true}), opts...)
+	}
+
 	if c.DefaultOutputImage == "" {
 		return bootstrapContainer(input)
 	}
@@ -47,7 +53,7 @@ func (c *Config) BuildContainer(ctx context.Context, client gwclient.Client, sOp
 
 	return baseImg.With(installPackagesInContainer(input, []llb.RunOption{
 		dalec.WithMountedAptCache(input.Config.AptCachePrefix, opts...),
-		InstallLocalPkg(debSt, true, opts...),
+		InstallLocalPkg(input.SpecPackages, true, opts...),
 		aptProxyConfig(input.SOpt),
 	}))
 }
@@ -92,14 +98,15 @@ func basePackages(ctx context.Context, input buildContainerInput) llb.State {
 }
 
 type buildContainerInput struct {
-	Config       *Config
-	Client       gwclient.Client
-	Worker       llb.State
-	SOpt         dalec.SourceOpts
-	Spec         *dalec.Spec
-	Target       string
-	SpecPackages llb.State
-	Opts         []llb.ConstraintsOpt
+	Config           *Config
+	Client           gwclient.Client
+	Worker           llb.State
+	SOpt             dalec.SourceOpts
+	Spec             *dalec.Spec
+	Target           string
+	SpecPackages     llb.State
+	ImagePackageRepo *llb.State
+	Opts             []llb.ConstraintsOpt
 }
 
 func extraRepos(input buildContainerInput, opts ...llb.ConstraintsOpt) llb.RunOption {
@@ -122,6 +129,7 @@ func installPackagesInContainer(input buildContainerInput, ro []llb.RunOption) l
 			append(ro,
 				dalec.WithConstraints(opts...),
 				extraRepos(input, opts...),
+				imageRepoMounts(input),
 				// This file makes dpkg give more verbose output which can be useful when things go awry.
 				llb.AddMount("/etc/dpkg/dpkg.cfg.d/99-dalec-debug", debug, llb.SourcePath("debug"), llb.Readonly),
 				dalec.RunOptFunc(func(cfg *llb.ExecInfo) {
@@ -222,7 +230,7 @@ local_package_files=$(ls /spec-packages/*.deb)
 # We extract the second field (the filename).
 #
 # Local .deb paths are recognized as already-available and don't appear in
-# --print-uris output, so the filenames here are only remote deps.
+# --print-uris output, so the filenames here are only repository dependencies.
 needed_filenames=$(apt-get -o Dir::State::status="${rootfs}/var/lib/dpkg/status" \
     -o Dir::Cache::Archives=/tmp \
     --yes --print-uris install ${essential_packages} ${bootstrap_extra_packages} ${local_package_files} \
@@ -304,6 +312,7 @@ done
 		llb.AddMount("/tmp/install.sh", script, llb.SourcePath("install.sh")),
 		llb.AddMount("/spec-packages", input.SpecPackages, llb.Readonly),
 		extraRepos(input, opts...),
+		imageRepoMounts(input),
 		dalec.WithMountedAptCache(input.Config.AptCachePrefix, opts...),
 		llb.AddEnv("DEBIAN_FRONTEND", "noninteractive"),
 		aptProxyConfig(input.SOpt),
