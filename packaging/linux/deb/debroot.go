@@ -309,6 +309,7 @@ func fixupGenerators(spec *dalec.Spec, cfg *SourcePkgConfig) []byte {
 	buf := bytes.NewBuffer(nil)
 	writeScriptHeader(buf, cfg)
 	if spec.HasGomods() {
+		fmt.Fprintf(buf, "tar --skip-old-files -xzf %s\n", revisionSourcesArchive)
 		// Older go versions did not have support for the `GOMODCACHE` var
 		// This is a hack to try and make the build work by linking the go modules
 		// we've already fetched into to module dir under $GOPATH
