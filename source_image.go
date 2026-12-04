@@ -129,9 +129,15 @@ type SourceMount struct {
 
 	// Spec specifies the source to mount
 	Spec Source `yaml:"spec" json:"spec" jsonschema:"required"`
+
+	preparedGomod *llb.State
 }
 
 func (s SourceMount) ToRunOption(sOpt SourceOpts, c llb.ConstraintsOpt) llb.RunOption {
+	if s.preparedGomod != nil {
+		return llb.AddMount(s.Dest, *s.preparedGomod)
+	}
+
 	return RunOptFunc(func(ei *llb.ExecInfo) {
 		st, mountOpts := s.Spec.ToMount(sOpt, c)
 		llb.AddMount(s.Dest, st, mountOpts...).SetRunOption(ei)
@@ -171,11 +177,8 @@ func (m *SourceMount) processBuildArgs(lex *shell.Lex, args map[string]string, a
 	return nil
 }
 
-func (m *SourceMount) fillDefaults(gen []*SourceGenerator) {
-	src := &m.Spec
-	// TODO: need to pass in generators to fill defaults for the source
-	src.fillDefaults()
-	m.Spec = *src
+func (m *SourceMount) fillDefaults(_ []*SourceGenerator) {
+	m.Spec.fillDefaults()
 }
 
 var errNoImageSourcePath = stderrors.New("docker image source path cannot be empty")
@@ -336,10 +339,13 @@ func (s *Command) fillDefaults(gen []*SourceGenerator) {
 		return
 	}
 
-	for i, mnt := range s.Mounts {
-		m := &mnt
-		m.fillDefaults(gen)
-		s.Mounts[i] = *m
+	for i := range s.Mounts {
+		s.Mounts[i].fillDefaults(gen)
+	}
+	for _, step := range s.Steps {
+		for i := range step.Mounts {
+			step.Mounts[i].fillDefaults(gen)
+		}
 	}
 }
 
