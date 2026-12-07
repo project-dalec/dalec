@@ -502,6 +502,11 @@ When replace directives are specified, Dalec automatically:
 3. Generates a unified diff patch
 4. Applies the patch to the source before building
 
+For a source mounted by an image command or one of its steps, Dalec applies
+`gomod.edits` to the mounted checkout before the command runs. The mount's
+source path and filters determine which files the checkout contains. This does
+not make the Dalec dependency cache available to the image command.
+
 **Example using replace directive:**
 
 ```yaml
