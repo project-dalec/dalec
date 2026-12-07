@@ -28,7 +28,7 @@ The CNCF-operated `dco-2` GitHub App enforces this requirement on every pull req
 See [CONTRIBUTING.md](https://github.com/project-dalec/dalec/blob/main/CONTRIBUTING.md#contributing-a-patch) for additional guidance.
 
 Dalec has adopted the CNCF Code of Conduct. Refer to our [Community Code of Conduct](https://github.com/project-dalec/dalec/blob/main/CODE_OF_CONDUCT.md) for details.
-For more information, see the [CNCF Code of Conduct FAQ](https://github.com/cncf/foundation/blob/main/code-of-conduct-faq.md) or contact conduct@cncf.io with any additional questions or comments.
+For more information, see the [CNCF Code of Conduct FAQ](https://www.cncf.io/conduct/faq/) or contact conduct@cncf.io with any additional questions or comments.
 
 ### Badges
 
