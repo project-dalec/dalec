@@ -50,6 +50,17 @@ func TestCargoRegistryConfigRejectsReservedCratesIOName(t *testing.T) {
 	}
 }
 
+func TestCargoRegistryConfigRejectsNameWithoutURL(t *testing.T) {
+	t.Parallel()
+
+	_, err := cargoRegistryConfigFor(SourceOpts{BuildArgs: map[string]string{
+		BuildArgDalecCargoRegistryName: "test-feed",
+	}})
+	if err == nil || !strings.Contains(err.Error(), BuildArgDalecCargoRegistry) {
+		t.Fatalf("expected registry name without URL error, got %v", err)
+	}
+}
+
 func TestCargoRegistryConfigRejectsInsecureURL(t *testing.T) {
 	t.Parallel()
 
@@ -113,8 +124,8 @@ func TestCargohomeDepsUsesConfiguredRegistryForFetch(t *testing.T) {
 			if !strings.Contains(args, "cargo fetch") {
 				t.Fatalf("expected configured Cargo fetch command, got %q", args)
 			}
-			if !strings.Contains(args, "if [ -s "+cargoRegistrySecretPath+" ]; then") {
-				t.Fatalf("expected Cargo fetch to work without a secret, got %q", args)
+			if !strings.Contains(args, "tr -d '") || !strings.Contains(args, "case \"$token\" in") {
+				t.Fatalf("expected Cargo fetch to trim line endings and skip an empty token, got %q", args)
 			}
 			if !strings.Contains(args, "CARGO_REGISTRIES_TEST_FEED_TOKEN") {
 				t.Fatalf("expected Cargo token to be read from the secret, got %q", args)

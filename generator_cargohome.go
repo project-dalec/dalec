@@ -51,11 +51,14 @@ func CargoRegistryTokenEnv(name string) string {
 
 func cargoRegistryConfigFor(sOpt SourceOpts) (cargoRegistryConfig, error) {
 	registryURL := sOpt.BuildArgs[BuildArgDalecCargoRegistry]
+	name := sOpt.BuildArgs[BuildArgDalecCargoRegistryName]
 	if registryURL == "" {
+		if name != "" {
+			return cargoRegistryConfig{}, fmt.Errorf("%s requires %s", BuildArgDalecCargoRegistryName, BuildArgDalecCargoRegistry)
+		}
 		return cargoRegistryConfig{}, nil
 	}
 
-	name := sOpt.BuildArgs[BuildArgDalecCargoRegistryName]
 	if name == "" {
 		name = DefaultCargoRegistryName
 	}
@@ -175,7 +178,7 @@ func withCargohome(g *SourceGenerator, sOpt SourceOpts, srcSt, worker llb.State,
 			fetchCommand := "cargo fetch"
 			if cargoConfig.name != "" {
 				runOpts = append(runOpts, cargoRegistrySecret(cargoRegistrySecretID, cargoRegistrySecretPath))
-				fetchCommand = fmt.Sprintf("set -eu; if [ -s %s ]; then export %s=\"$(cat %s)\"; export %s=cargo:token; fi; cargo fetch", cargoRegistrySecretPath, cargoConfig.tokenEnv, cargoRegistrySecretPath, strings.TrimSuffix(cargoConfig.tokenEnv, "_TOKEN")+"_CREDENTIAL_PROVIDER")
+				fetchCommand = fmt.Sprintf("set -eu; token=\"$(tr -d '\\r\\n' < %s)\"; case \"$token\" in *[![:space:]]*) export %s=\"$token\"; export %s=cargo:token;; esac; cargo fetch", cargoRegistrySecretPath, cargoConfig.tokenEnv, strings.TrimSuffix(cargoConfig.tokenEnv, "_TOKEN")+"_CREDENTIAL_PROVIDER")
 			}
 
 			in = worker.Run(append(runOpts, ShArgs(fetchCommand))...).AddMount(cargoHomeDir, in)

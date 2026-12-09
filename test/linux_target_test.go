@@ -3351,7 +3351,8 @@ func Value() string {
 			Steps: []dalec.BuildStep{
 				{Command: "test -f \"${CARGO_HOME}/config.toml\""},
 				{Command: "grep -F 'test-feed' \"${CARGO_HOME}/config.toml\""},
-				{Command: "cd ./src && cargo build --offline"},
+				{Command: `test "${CARGO_NET_OFFLINE:-}" = "true"`},
+				{Command: "cd ./src && cargo build"},
 				{Command: "test -f ./src/target/debug/libcargo_auth_test.rlib"},
 			},
 		}

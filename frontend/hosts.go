@@ -12,7 +12,7 @@ import (
 // frontend option to containers created from the state.
 func AddedHosts(client gwclient.Client) llb.StateOption {
 	return func(s llb.State) llb.State {
-		for _, pair := range strings.Split(client.BuildOpts().Opts["add-hosts"], ",") {
+		for pair := range strings.SplitSeq(client.BuildOpts().Opts["add-hosts"], ",") {
 			if pair == "" {
 				continue
 			}

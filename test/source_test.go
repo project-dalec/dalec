@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/bzip2"
 	"compress/gzip"
 	"context"
 	"crypto/ed25519"
@@ -22,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cavaliergopher/rpm"
+	"github.com/klauspost/compress/zstd"
 	"github.com/moby/buildkit/client/llb"
 	gwclient "github.com/moby/buildkit/frontend/gateway/client"
 	"github.com/moby/buildkit/util/stack"
@@ -30,6 +33,7 @@ import (
 	"github.com/project-dalec/dalec/frontend/pkg/bkfs"
 	gitservices "github.com/project-dalec/dalec/test/git_services"
 	"github.com/project-dalec/dalec/test/testenv"
+	"github.com/ulikunitz/xz"
 	"gotest.tools/v3/assert"
 )
 
@@ -1200,8 +1204,16 @@ func scanForForbiddenContentAtDepth(path string, contents, forbidden []byte, dep
 	switch {
 	case bytes.HasPrefix(contents, []byte("!<arch>\n")):
 		return scanArArchive(path, contents, forbidden, depth+1)
+	case bytes.HasPrefix(contents, []byte{0xed, 0xab, 0xee, 0xdb}):
+		return scanRPMArchive(path, contents, forbidden, depth+1)
 	case bytes.HasPrefix(contents, []byte{0x1f, 0x8b}):
 		return scanGzipArchive(path, contents, forbidden, depth+1)
+	case bytes.HasPrefix(contents, []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}):
+		return scanXZArchive(path, contents, forbidden, depth+1)
+	case bytes.HasPrefix(contents, []byte("BZh")):
+		return scanBzip2Archive(path, contents, forbidden, depth+1)
+	case bytes.HasPrefix(contents, []byte{0x28, 0xb5, 0x2f, 0xfd}):
+		return scanZstdArchive(path, contents, forbidden, depth+1)
 	case bytes.HasPrefix(contents, []byte("PK\x03\x04")),
 		bytes.HasPrefix(contents, []byte("PK\x05\x06")),
 		bytes.HasPrefix(contents, []byte("PK\x07\x08")):
@@ -1211,6 +1223,102 @@ func scanForForbiddenContentAtDepth(path string, contents, forbidden []byte, dep
 	default:
 		return nil
 	}
+}
+
+func scanRPMArchive(path string, contents, forbidden []byte, depth int) error {
+	reader := bytes.NewReader(contents)
+	pkg, err := rpm.Read(reader)
+	if err != nil {
+		return fmt.Errorf("read RPM archive %q: %w", path, err)
+	}
+	payload := contents[len(contents)-reader.Len():]
+	return scanRPMPayload(path, pkg.PayloadFormat(), pkg.PayloadCompression(), payload, forbidden, depth)
+}
+
+func scanRPMPayload(path, format, compression string, payload, forbidden []byte, depth int) error {
+	var decompressor io.Reader
+	var closeFn func() error
+	switch strings.ToLower(compression) {
+	case "", "none":
+		decompressor = bytes.NewReader(payload)
+	case "gzip", "gz":
+		reader, err := gzip.NewReader(bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("decompress RPM payload %q: %w", path, err)
+		}
+		decompressor, closeFn = reader, reader.Close
+	case "bzip2", "bzip":
+		decompressor = bzip2.NewReader(bytes.NewReader(payload))
+	case "xz":
+		reader, err := xz.NewReader(bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("decompress RPM payload %q: %w", path, err)
+		}
+		decompressor = reader
+	case "zstd", "zstandard":
+		reader, err := zstd.NewReader(bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("decompress RPM payload %q: %w", path, err)
+		}
+		decompressor, closeFn = reader, func() error { reader.Close(); return nil }
+	default:
+		return fmt.Errorf("unsupported RPM payload compression %q in %q", compression, path)
+	}
+
+	decompressed, err := io.ReadAll(decompressor)
+	if closeFn != nil {
+		closeErr := closeFn()
+		if err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("read RPM payload %q: %w", path, err)
+	}
+	if !strings.EqualFold(format, "cpio") {
+		return fmt.Errorf("unsupported RPM payload format %q in %q", format, path)
+	}
+	return scanCPIOArchive(path, decompressed, forbidden, depth)
+}
+
+func scanCPIOArchive(path string, contents, forbidden []byte, depth int) error {
+	const headerSize = 110
+	for offset := 0; offset < len(contents); {
+		if len(contents)-offset < headerSize {
+			return fmt.Errorf("read CPIO archive %q: truncated entry header", path)
+		}
+		header := contents[offset : offset+headerSize]
+		if string(header[:6]) != "070701" && string(header[:6]) != "070702" {
+			return fmt.Errorf("read CPIO archive %q: invalid entry header", path)
+		}
+		fileSize, err := strconv.ParseUint(string(header[54:62]), 16, 32)
+		if err != nil {
+			return fmt.Errorf("read CPIO archive %q: invalid file size", path)
+		}
+		nameSize, err := strconv.ParseUint(string(header[94:102]), 16, 32)
+		if err != nil || nameSize == 0 {
+			return fmt.Errorf("read CPIO archive %q: invalid file name size", path)
+		}
+		nameStart := offset + headerSize
+		nameEnd := nameStart + int(nameSize)
+		if nameEnd > len(contents) {
+			return fmt.Errorf("read CPIO archive %q: truncated file name", path)
+		}
+		name := strings.TrimRight(string(contents[nameStart:nameEnd]), "\x00")
+		dataStart := (nameEnd + 3) &^ 3
+		dataEnd := dataStart + int(fileSize)
+		if dataEnd > len(contents) {
+			return fmt.Errorf("read CPIO archive %q: truncated file %q", path, name)
+		}
+		if name == "TRAILER!!!" {
+			return nil
+		}
+		if err := scanForForbiddenContentAtDepth(path+"!/"+name, contents[dataStart:dataEnd], forbidden, depth); err != nil {
+			return err
+		}
+		offset = (dataEnd + 3) &^ 3
+	}
+	return fmt.Errorf("read CPIO archive %q: missing trailer", path)
 }
 
 func scanGzipArchive(path string, contents, forbidden []byte, depth int) error {
@@ -1228,10 +1336,47 @@ func scanGzipArchive(path string, contents, forbidden []byte, depth int) error {
 	}
 
 	archivePath := path + "!/gzip"
-	if tarData(decompressed) {
-		return scanTarArchive(archivePath, decompressed, forbidden, depth)
+	return scanDecompressedArchive(archivePath, decompressed, forbidden, depth)
+}
+
+func scanXZArchive(path string, contents, forbidden []byte, depth int) error {
+	reader, err := xz.NewReader(bytes.NewReader(contents))
+	if err != nil {
+		return fmt.Errorf("read xz archive %q: %w", path, err)
 	}
-	return scanForForbiddenContentAtDepth(archivePath, decompressed, forbidden, depth)
+	decompressed, err := io.ReadAll(reader)
+	if err != nil {
+		return fmt.Errorf("read xz archive %q: %w", path, err)
+	}
+	return scanDecompressedArchive(path+"!/xz", decompressed, forbidden, depth)
+}
+
+func scanBzip2Archive(path string, contents, forbidden []byte, depth int) error {
+	decompressed, err := io.ReadAll(bzip2.NewReader(bytes.NewReader(contents)))
+	if err != nil {
+		return fmt.Errorf("read bzip2 archive %q: %w", path, err)
+	}
+	return scanDecompressedArchive(path+"!/bzip2", decompressed, forbidden, depth)
+}
+
+func scanZstdArchive(path string, contents, forbidden []byte, depth int) error {
+	reader, err := zstd.NewReader(bytes.NewReader(contents))
+	if err != nil {
+		return fmt.Errorf("read zstd archive %q: %w", path, err)
+	}
+	decompressed, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil {
+		return fmt.Errorf("read zstd archive %q: %w", path, err)
+	}
+	return scanDecompressedArchive(path+"!/zstd", decompressed, forbidden, depth)
+}
+
+func scanDecompressedArchive(path string, decompressed, forbidden []byte, depth int) error {
+	if tarData(decompressed) {
+		return scanTarArchive(path, decompressed, forbidden, depth)
+	}
+	return scanForForbiddenContentAtDepth(path, decompressed, forbidden, depth)
 }
 
 func scanTarArchive(path string, contents, forbidden []byte, depth int) error {
@@ -1339,6 +1484,54 @@ func TestScanForForbiddenContentInNestedCargoArchive(t *testing.T) {
 	err := scanForForbiddenContent("package.orig.tar.gz", sourceArchive, []byte(token))
 	if err == nil || !strings.Contains(err.Error(), "credentials.toml") {
 		t.Fatalf("expected nested Cargo credentials to be detected, got %v", err)
+	}
+}
+
+func TestScanForForbiddenContentInCompressedRPMPayload(t *testing.T) {
+	t.Parallel()
+
+	const token = "Bearer cargo-test-token"
+	var cpio bytes.Buffer
+	writeNewcFixtureEntry(t, &cpio, "usr/share/cargo-home/credentials.toml", []byte("token = \""+token+"\"\n"))
+	writeNewcFixtureEntry(t, &cpio, "TRAILER!!!", nil)
+
+	var compressed bytes.Buffer
+	gzipWriter := gzip.NewWriter(&compressed)
+	if _, err := gzipWriter.Write(cpio.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(compressed.Bytes(), []byte(token)) {
+		t.Fatal("compressed RPM fixture unexpectedly contains the token in its raw bytes")
+	}
+
+	err := scanRPMPayload("package.src.rpm", "cpio", "gzip", compressed.Bytes(), []byte(token), 0)
+	if err == nil || !strings.Contains(err.Error(), "credentials.toml") {
+		t.Fatalf("expected nested RPM credentials to be detected, got %v", err)
+	}
+}
+
+func writeNewcFixtureEntry(t *testing.T, output *bytes.Buffer, name string, contents []byte) {
+	t.Helper()
+	fields := []uint32{1, 0o100600, 0, 0, 1, 0, uint32(len(contents)), 0, 0, 0, 0, uint32(len(name) + 1), 0}
+	if _, err := fmt.Fprintf(output, "070701"); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range fields {
+		if _, err := fmt.Fprintf(output, "%08x", field); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output.WriteString(name)
+	output.WriteByte(0)
+	for output.Len()%4 != 0 {
+		output.WriteByte(0)
+	}
+	output.Write(contents)
+	for output.Len()%4 != 0 {
+		output.WriteByte(0)
 	}
 }
 
