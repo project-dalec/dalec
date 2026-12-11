@@ -3310,12 +3310,13 @@ func Value() string {
 			},
 			Build: dalec.ArtifactBuild{
 				Steps: []dalec.BuildStep{
-					{Command: "[ -d \"${CARGO_HOME}/registry/\" ]"},
+					{Command: `test -f "$CARGO_HOME"/registry/cache/*/once_cell-1.18.0.crate`},
+					{Command: `test ! -e "$CARGO_HOME/registry/src"`},
 					{Command: "[ -d ./src ]"},
 					{Command: "[ -f ./src/Cargo.toml ]"},
 					{Command: "[ -f ./src/Cargo.lock ]"},
 					{Command: "[ -f ./src/main.rs ]"},
-					{Command: "cd ./src && cargo build"},
+					{Command: "cd ./src && cargo build --frozen"},
 				},
 			},
 		}
