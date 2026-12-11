@@ -597,7 +597,8 @@ sources:
 
 ### Cargohome
 
-Similar to that of the `gomod` generator, we can generate `cargohome` dependencies. The syntax is as follows:
+The `cargohome` generator keeps registry dependencies as `.crate` archives without
+their unpacked copies in `registry/src`. Cargo unpacks them during the build without network access.
 
 ```yaml
 sources:

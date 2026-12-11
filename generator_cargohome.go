@@ -101,6 +101,8 @@ func (s *Spec) CargohomeDeps(sOpt SourceOpts, worker llb.State, opts ...llb.Cons
 		})
 	}
 
+	// Cargo unpacks registry sources from the cached .crate archives on demand.
+	deps = deps.File(llb.Rm("/registry/src", llb.WithAllowNotFound(true)), opts...)
 	deps = deps.With(sourceFilter(sOpt, opts...))
 	return &deps
 }
