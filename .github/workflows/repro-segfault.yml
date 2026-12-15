@@ -10,10 +10,10 @@ on:
       - '.github/workflows/repro-segfault.yml'
   workflow_dispatch:
     inputs:
-      iterations:
-        description: 'Number of ldconfig.real invocations per architecture'
+      max_iterations:
+        description: 'Maximum ldconfig.real invocations per architecture (stops on first failure)'
         type: string
-        default: '2000'
+        default: '50000'
 
 permissions:
   contents: read
@@ -21,20 +21,13 @@ permissions:
 jobs:
   repro:
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - distro: focal
-            image: ubuntu:focal
           - distro: jammy
             image: ubuntu:jammy
-          - distro: bookworm
-            image: debian:bookworm
-          - distro: noble
-            image: ubuntu:noble
-          - distro: trixie
-            image: debian:trixie
 
     steps:
       - name: Host environment probe
@@ -104,183 +97,59 @@ jobs:
               dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' libc-bin || true
           done
 
-      - name: Stress-test ldconfig.real and libc-bin.postinst (arm64 emulated + amd64 native)
-        id: stress
-        env:
-          DISTRO: ${{ matrix.distro }}
-          IMAGE: ${{ matrix.image }}
-          ITERATIONS: ${{ inputs.iterations || '2000' }}
-        run: |
-          set -u
-          ARM64_CRASHES=0
-          AMD64_CRASHES=0
-
-          for arch in arm64 amd64; do
-            CORES_DIR="${PWD}/out/${DISTRO}/${arch}/cores"
-            LOG_FILE="${PWD}/out/${DISTRO}/${arch}/stress.log"
-            echo "================================================================"
-            echo "Stress-testing ${DISTRO} linux/${arch} (${ITERATIONS} iterations)"
-            echo "================================================================"
-
-            ULIMIT_ARGS=""
-            if docker run --rm --platform="linux/${arch}" --ulimit core=-1:-1 "${IMAGE}" sh -c 'echo "container ulimit -Sc=$(ulimit -Sc) -Hc=$(ulimit -Hc)"' 2>&1; then
-              ULIMIT_ARGS="--ulimit core=-1:-1"
-            else
-              echo "Note: --ulimit core=-1:-1 not permitted; continuing without it"
-              docker run --rm --platform="linux/${arch}" "${IMAGE}" sh -c 'echo "container ulimit -Sc=$(ulimit -Sc) -Hc=$(ulimit -Hc)"' || true
-            fi
-
-            docker run --rm --platform="linux/${arch}" ${ULIMIT_ARGS} \
-              -v "${CORES_DIR}:/cores:rw" -w /cores \
-              -e ITERATIONS="${ITERATIONS}" \
-              "${IMAGE}" sh -c '
-                set -u
-                BIN="/sbin/ldconfig.real"
-                [ -x "$BIN" ] || BIN="/sbin/ldconfig"
-                crashes=0
-                other_err=0
-                cores_kept=0
-                i=0
-                while [ "$i" -lt "$ITERATIONS" ]; do
-                  i=$((i + 1))
-                  "$BIN" >/dev/null 2>&1
-                  rc=$?
-                  if [ "$rc" -eq 139 ]; then
-                    crashes=$((crashes + 1))
-                    if [ "$cores_kept" -lt 2 ]; then
-                      cores_kept=$(ls -1 /cores/*.core /cores/core* 2>/dev/null | wc -l)
-                      if [ "$cores_kept" -ge 2 ]; then
-                        ulimit -c 0 2>/dev/null || true
-                      fi
-                    fi
-                  elif [ "$rc" -ne 0 ]; then
-                    other_err=$((other_err + 1))
-                  fi
-                done
-                echo "LDCONFIG_RESULT bin=$BIN iterations=$ITERATIONS sigsegv=$crashes other_err=$other_err"
-
-                # Also exercise the exact libc-bin dpkg trigger script 200 times
-                if [ -x /var/lib/dpkg/info/libc-bin.postinst ]; then
-                  p_crashes=0
-                  p_other=0
-                  j=0
-                  while [ "$j" -lt 200 ]; do
-                    j=$((j + 1))
-                    /var/lib/dpkg/info/libc-bin.postinst triggered ldconfig >/dev/null 2>&1
-                    rc=$?
-                    if [ "$rc" -eq 139 ]; then
-                      p_crashes=$((p_crashes + 1))
-                    elif [ "$rc" -ne 0 ]; then
-                      p_other=$((p_other + 1))
-                    fi
-                  done
-                  echo "POSTINST_RESULT iterations=200 sigsegv=$p_crashes other_err=$p_other"
-                fi
-              ' | tee "${LOG_FILE}"
-
-            sigsegv="$(awk -F'sigsegv=' '/LDCONFIG_RESULT/{split($2,a," "); print a[1]}' "${LOG_FILE}" || echo 0)"
-            sigsegv="${sigsegv:-0}"
-            if [ "${arch}" = "arm64" ]; then
-              ARM64_CRASHES="${sigsegv}"
-            else
-              AMD64_CRASHES="${sigsegv}"
-            fi
-            echo "Cores captured in ${CORES_DIR}:"
-            ls -lh "${CORES_DIR}" || true
-          done
-
-          echo "arm64_crashes=${ARM64_CRASHES}" >> "${GITHUB_OUTPUT}"
-          echo "amd64_crashes=${AMD64_CRASHES}" >> "${GITHUB_OUTPUT}"
-
-      - name: Capture QEMU_STRACE on arm64 crash
-        if: steps.stress.outputs.arm64_crashes != '0'
+      - name: Test QEMU_RESERVED_VA on jammy linux/arm64
         env:
           DISTRO: ${{ matrix.distro }}
           IMAGE: ${{ matrix.image }}
         run: |
           set -u
-          OUT_DIR="${PWD}/out/${DISTRO}/arm64"
-          echo "Re-running under QEMU_STRACE=1 until first SIGSEGV (max 500 attempts)..."
-          docker run --rm --platform=linux/arm64 \
-            -v "${OUT_DIR}:/diag:rw" \
-            "${IMAGE}" sh -c '
+          mkdir -p "out/${DISTRO}"
+          echo "Host kernel.randomize_va_space=$(cat /proc/sys/kernel/randomize_va_space)"
+
+          for rva in unset 0x40000000 0x100000000 0x400000000 0x1000000000; do
+            echo "================================================================"
+            echo "Testing QEMU_RESERVED_VA=${rva} (2000x ldconfig.real + 200x postinst)"
+            echo "================================================================"
+            ENV_ARG=""
+            if [ "${rva}" != "unset" ]; then
+              ENV_ARG="-e QEMU_RESERVED_VA=${rva}"
+            fi
+
+            # Show one QEMU_STRACE brk() sample so we can see guest VA placement
+            docker run --rm --platform=linux/arm64 ${ENV_ARG} -e QEMU_STRACE=1 "${IMAGE}" \
+              /sbin/ldconfig.real 2>&1 | grep -E 'brk\(|SIGSEGV' | head -n 6 || true
+
+            docker run --rm --platform=linux/arm64 ${ENV_ARG} "${IMAGE}" sh -c '
               set -u
-              BIN="/sbin/ldconfig.real"
-              [ -x "$BIN" ] || BIN="/sbin/ldconfig"
+              crashes=0
+              other=0
               i=0
-              while [ "$i" -lt 500 ]; do
+              while [ "$i" -lt 2000 ]; do
                 i=$((i + 1))
-                QEMU_STRACE=1 "$BIN" >/tmp/strace.out 2>/tmp/strace.err
+                /sbin/ldconfig.real >/dev/null 2>&1
                 rc=$?
                 if [ "$rc" -eq 139 ]; then
-                  echo "Captured QEMU_STRACE crash on attempt $i (rc=$rc)"
-                  cp /tmp/strace.err /diag/qemu-strace-crash.log
-                  exit 0
+                  crashes=$((crashes + 1))
+                elif [ "$rc" -ne 0 ]; then
+                  other=$((other + 1))
                 fi
               done
-              echo "No crash observed in 500 QEMU_STRACE attempts"
-            '
-          if [ -f "${OUT_DIR}/qemu-strace-crash.log" ]; then
-            echo "=== Last 60 lines of qemu-strace-crash.log ==="
-            tail -n 60 "${OUT_DIR}/qemu-strace-crash.log"
-          fi
 
-      - name: Inspect captured core dumps with gdb-multiarch
-        env:
-          DISTRO: ${{ matrix.distro }}
-        run: |
-          set -u
-          for arch in arm64 amd64; do
-            OUT_DIR="${PWD}/out/${DISTRO}/${arch}"
-            BIN="${OUT_DIR}/ldconfig.real"
-            [ -f "${BIN}" ] || BIN="${OUT_DIR}/ldconfig"
-            for core in "${OUT_DIR}"/cores/*.core "${OUT_DIR}"/cores/core*; do
-              [ -f "${core}" ] || continue
-              echo "=== Inspecting core dump: ${core} ==="
-              {
-                echo "=== readelf -h -n ${core} ==="
-                readelf -h -n "${core}" | head -n 120 || true
-                echo "=== gdb-multiarch analysis ==="
-                gdb-multiarch -batch \
-                  -ex "info registers" \
-                  -ex "x/16i \$pc-24" \
-                  -ex "bt 20" \
-                  -ex "info proc mappings" \
-                  "${BIN}" "${core}" 2>&1 || true
-              } | tee "${OUT_DIR}/gdb-$(basename "${core}").log"
-            done
-          done
-
-      - name: ASLR sensitivity test (best-effort on disposable runner)
-        if: steps.stress.outputs.arm64_crashes != '0' || matrix.distro == 'jammy' || matrix.distro == 'focal'
-        env:
-          DISTRO: ${{ matrix.distro }}
-          IMAGE: ${{ matrix.image }}
-        run: |
-          set -u
-          ORIG_ASLR="$(cat /proc/sys/kernel/randomize_va_space)"
-          echo "Original kernel.randomize_va_space=${ORIG_ASLR}"
-          trap 'sudo sysctl -w kernel.randomize_va_space="${ORIG_ASLR}" >/dev/null 2>&1 || true; echo "Restored kernel.randomize_va_space=$(cat /proc/sys/kernel/randomize_va_space)"' EXIT
-
-          for mode in 2 1 0; do
-            if ! sudo sysctl -w "kernel.randomize_va_space=${mode}" >/dev/null 2>&1; then
-              echo "Cannot set kernel.randomize_va_space=${mode} (restricted); skipping ASLR sweep"
-              break
-            fi
-            cur="$(cat /proc/sys/kernel/randomize_va_space)"
-            docker run --rm --platform=linux/arm64 "${IMAGE}" sh -c '
-              set -u
-              BIN="/sbin/ldconfig.real"
-              [ -x "$BIN" ] || BIN="/sbin/ldconfig"
-              crashes=0
-              i=0
-              while [ "$i" -lt 1000 ]; do
-                i=$((i + 1))
-                "$BIN" >/dev/null 2>&1
-                [ "$?" -eq 139 ] && crashes=$((crashes + 1))
+              p_crashes=0
+              p_other=0
+              j=0
+              while [ "$j" -lt 200 ]; do
+                j=$((j + 1))
+                /var/lib/dpkg/info/libc-bin.postinst triggered ldconfig >/dev/null 2>&1
+                rc=$?
+                if [ "$rc" -eq 139 ]; then
+                  p_crashes=$((p_crashes + 1))
+                elif [ "$rc" -ne 0 ]; then
+                  p_other=$((p_other + 1))
+                fi
               done
-              echo "ASLR_RESULT mode='"${cur}"' iterations=1000 sigsegv=$crashes"
-            ' | tee -a "out/${DISTRO}/aslr-sweep.log"
+              echo "RVA_RESULT rva='"${rva}"' ldconfig_sigsegv=$crashes/2000 ldconfig_other=$other postinst_sigsegv=$p_crashes/200 postinst_other=$p_other"
+            ' | tee -a "out/${DISTRO}/rva-sweep.log"
           done
 
       - name: Upload diagnostic artifacts
