@@ -198,7 +198,7 @@ jobs:
           fi
 
       - name: Setup QEMU
-        run: docker run --rm --privileged tonistiigi/binfmt:latest --install all
+        uses: ./.github/actions/setup-qemu
       - name: Setup source policy
         if: inputs.source_policy
         uses: ./.github/actions/setup-source-policy
