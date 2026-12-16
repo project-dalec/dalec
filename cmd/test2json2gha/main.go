@@ -107,6 +107,7 @@ func do(in io.Reader, out io.Writer, cfg config) (bool, error) {
 	handlers := []EventHandler{
 		results,
 		&anyFailed,
+		&attrAnnotationHandler{out: out},
 	}
 
 	if cfg.stream {
