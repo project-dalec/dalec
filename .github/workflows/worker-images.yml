@@ -140,7 +140,7 @@ jobs:
           EXTRA_FLAGS="--set worker.cache-to=type=gha,scope=main.${{matrix.target}},mode=max --set worker.cache-from=type=gha,scope=${MAIN_CACHE_SCOPE}"
           echo "EXTRA_FLAGS=${EXTRA_FLAGS}" >> $GITHUB_ENV
       - name: Setup QEMU
-        run: docker run --rm --privileged tonistiigi/binfmt:latest --install all
+        uses: ./.github/actions/setup-qemu
       - name: Expose GitHub tokens for caching
         uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
       - name: Build worker images

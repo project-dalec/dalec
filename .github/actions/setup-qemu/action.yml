@@ -1,0 +1,17 @@
+name: Setup QEMU binfmt_misc
+description: 'Installs QEMU binfmt_misc handlers with a static qemu-aarch64 wrapper that sets QEMU_RESERVED_VA'
+
+inputs:
+  reserved-va:
+    description: 'Default QEMU_RESERVED_VA value injected when unset'
+    required: false
+    default: '0x1000000000'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Register QEMU binfmt_misc handlers
+      shell: bash
+      env:
+        QEMU_RESERVED_VA: ${{ inputs.reserved-va }}
+      run: '"${GITHUB_ACTION_PATH}/setup.sh"'
