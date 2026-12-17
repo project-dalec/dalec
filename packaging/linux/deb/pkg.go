@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/moby/buildkit/client/llb"
 	"github.com/pkg/errors"
@@ -12,8 +14,8 @@ import (
 
 const (
 	// Unique name that would not normally be in the spec
-	// This will get used to create the source tar for go module deps
-	gomodsName = "xxxdalecGomodsInternal"
+	gomodsName             = "xxxdalecGomodsInternal"
+	revisionSourcesArchive = "debian/dalec/revision-sources.tar.gz"
 	// Unique name that would not normally be in the spec
 	// This will get used to create the source tar for cargo deps
 	cargohomeName = "xxxdalecCargoHomeInternal"
@@ -106,9 +108,7 @@ func SourcePackage(ctx context.Context, sOpt dalec.SourceOpts, worker llb.State,
 
 	gomodSt := spec.GomodDeps(sOpt, worker, opts...)
 	if gomodSt != nil {
-		st := gomodSt.With(nestState(gomodsName, opts...))
-		gomodSt = &st
-
+		dr = addGomodRevisionSources(spec, sources, worker, dr, *gomodSt, opts...)
 	}
 
 	cargohomeSt := spec.CargohomeDeps(sOpt, worker, opts...)
@@ -128,10 +128,6 @@ func SourcePackage(ctx context.Context, sOpt dalec.SourceOpts, worker llb.State,
 
 	for _, key := range sorted {
 		sources[key] = srcsWithNodeMods[key]
-	}
-
-	if gomodSt != nil {
-		sources[gomodsName] = *gomodSt
 	}
 
 	if cargohomeSt != nil {
@@ -157,6 +153,39 @@ func SourcePackage(ctx context.Context, sOpt dalec.SourceOpts, worker llb.State,
 	)
 
 	return work.AddMount("/tmp/out", llb.Scratch())
+}
+
+func addGomodRevisionSources(spec *dalec.Spec, sources map[string]llb.State, worker, dr, gomods llb.State, opts ...llb.ConstraintsOpt) llb.State {
+	// Go dependencies are generated from patched sources and can change with a
+	// Debian revision. Keep them and patch inputs out of the shared orig tarball.
+	revisionSources := map[string]llb.State{gomodsName: gomods.With(nestState(gomodsName, opts...))}
+	for _, patches := range spec.Patches {
+		for _, patch := range patches {
+			// A patch source can also be an upstream source that has its own
+			// patches or generators. It must still be available in the orig tarball.
+			if len(spec.Patches[patch.Source]) > 0 || len(spec.Sources[patch.Source].Generate) > 0 {
+				continue
+			}
+			if src, ok := sources[patch.Source]; ok {
+				revisionSources[patch.Source] = src
+				delete(sources, patch.Source)
+			}
+		}
+	}
+
+	var states []llb.State
+	var names []string
+	for name, st := range dalec.SortedMapIter(revisionSources) {
+		states = append(states, st)
+		names = append(names, strings.ReplaceAll(regexp.QuoteMeta(name), "\n", `\n`))
+	}
+	archive := dalec.Tar(worker, dalec.MergeAtPath(llb.Scratch(), states, "/", opts...), revisionSourcesArchive, opts...)
+	// A binary build restores these inputs at their usual paths. Ignore them
+	// if dpkg-source is run again in that tree.
+	ignore := `extend-diff-ignore = "^(?:` + strings.Join(names, "|") + `)(?:/|$)"` + "\n"
+	dr = dr.File(llb.Mkfile("debian/source/options", 0o640, []byte(ignore)), opts...).
+		File(llb.Mkfile("debian/source/include-binaries", 0o640, []byte("dalec\n"+revisionSourcesArchive+"\n")), opts...)
+	return dr.File(llb.Copy(archive, revisionSourcesArchive, revisionSourcesArchive), opts...)
 }
 
 func BuildDebBinaryOnly(worker llb.State, spec *dalec.Spec, debroot llb.State, distroVersionID string, opts ...llb.ConstraintsOpt) llb.State {
