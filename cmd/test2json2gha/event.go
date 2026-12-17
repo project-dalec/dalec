@@ -18,6 +18,7 @@ const (
 	pass = "pass"
 	fail = "fail"
 	skip = "skip"
+	attr = "attr"
 )
 
 // TestEvent is the go test2json event data structure we receive from `go test`
@@ -29,6 +30,13 @@ type TestEvent struct {
 	Test    string
 	Elapsed float64 // seconds
 	Output  string
+	Key     string
+	Value   string
+}
+
+type TestAttr struct {
+	Key   string
+	Value string
 }
 
 type EventHandler interface {
@@ -104,6 +112,8 @@ func (h *resultsHandler) HandleEvent(te *TestEvent) error {
 		tr.skipped = true
 	case pass:
 		tr.pass = true
+	case attr:
+		tr.attrs = append(tr.attrs, TestAttr{Key: te.Key, Value: te.Value})
 	}
 
 	tr.elapsed = te.Elapsed
@@ -200,6 +210,7 @@ type TestResult struct {
 	elapsed float64
 	pass    bool
 	timeout bool // true if the test was not completed within the timeout period
+	attrs   []TestAttr
 }
 
 // [Close] closes the underlying output file and invalidates any readers

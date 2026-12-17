@@ -67,6 +67,58 @@ func (c *consoleFormatter) FormatResults(results iter.Seq[*TestResult], out io.W
 	return nil
 }
 
+type attrAnnotationHandler struct {
+	out io.Writer
+}
+
+func (h *attrAnnotationHandler) HandleEvent(te *TestEvent) error {
+	if te.Action != attr {
+		return nil
+	}
+
+	switch te.Key {
+	case "warning", "notice", "error":
+	default:
+		msg := fmt.Sprintf("unhandled test attr: test=%s key=%s value=%s", te.Test, te.Key, te.Value)
+		if _, err := io.WriteString(h.out, "::debug::"+escapeGHAData(msg)+"\n"); err != nil {
+			return fmt.Errorf("failed to write debug attr log: %w", err)
+		}
+		return nil
+	}
+
+	var line string
+	if te.Test != "" {
+		line = fmt.Sprintf("::%s title=%s::%s\n", te.Key, escapeGHAProperty(te.Test), escapeGHAData(te.Value))
+	} else {
+		line = fmt.Sprintf("::%s::%s\n", te.Key, escapeGHAData(te.Value))
+	}
+
+	if _, err := io.WriteString(h.out, line); err != nil {
+		return fmt.Errorf("failed to write attr annotation: %w", err)
+	}
+	return nil
+}
+
+func escapeGHAData(s string) string {
+	r := strings.NewReplacer(
+		"%", "%25",
+		"\r", "%0D",
+		"\n", "%0A",
+	)
+	return r.Replace(s)
+}
+
+func escapeGHAProperty(s string) string {
+	r := strings.NewReplacer(
+		"%", "%25",
+		"\r", "%0D",
+		"\n", "%0A",
+		":", "%3A",
+		",", "%2C",
+	)
+	return r.Replace(s)
+}
+
 type errorAnnotationFormatter struct{}
 
 func (c *errorAnnotationFormatter) FormatResults(results iter.Seq[*TestResult], out io.Writer) error {
