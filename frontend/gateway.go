@@ -111,12 +111,16 @@ func SourceOptFromUIClient(ctx context.Context, c gwclient.Client, dc *dockerui.
 			if ref == dockerui.DefaultLocalNameContext {
 				return dc.MainContext(ctx, opts...)
 			}
+			// Resolve the context for the platform requested by the caller, if any,
+			// such as for a context mounted into a command of an image source with
+			// its own platform.
 			ctxPlatform := platform
+			var info llb.LocalInfo
 			for _, o := range opts {
-				if p, ok := o.(dalec.ContextPlatform); ok {
-					p := ocispecs.Platform(p)
-					ctxPlatform = &p
-				}
+				o.SetLocalOption(&info)
+			}
+			if info.Platform != nil {
+				ctxPlatform = info.Platform
 			}
 			nc, err := dc.NamedContext(ref, dockerui.ContextOpt{
 				ResolveMode: dc.ImageResolveMode.String(),

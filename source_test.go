@@ -904,14 +904,16 @@ func TestSourceDockerImagePlatform(t *testing.T) {
 			},
 		}
 
-		var got []ContextPlatform
+		// Collect the platform requested for the context the same way the
+		// frontend does when resolving named contexts.
+		var got []*v1.Platform
 		sOpt := SourceOpts{
 			GetContext: func(name string, opts ...llb.LocalOption) (*llb.State, error) {
+				var info llb.LocalInfo
 				for _, o := range opts {
-					if p, ok := o.(ContextPlatform); ok {
-						got = append(got, p)
-					}
+					o.SetLocalOption(&info)
 				}
+				got = append(got, info.Platform)
 				st := llb.Local(name, opts...)
 				return &st, nil
 			},
@@ -919,6 +921,7 @@ func TestSourceDockerImagePlatform(t *testing.T) {
 
 		sourceOpsFromState(ctx, t, src.ToState("", sOpt, llb.Platform(targetPlatform)))
 		assert.Assert(t, cmp.Len(got, 1))
+		assert.Assert(t, got[0] != nil)
 		assert.Check(t, cmp.Equal(got[0].Architecture, "arm64"))
 		assert.Check(t, cmp.Equal(got[0].OS, "linux"))
 	})
