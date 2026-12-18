@@ -6,6 +6,7 @@ import (
 	goerrors "errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -93,6 +94,12 @@ func (m envGetterMap) Keys() []string {
 	return maps.Keys(m)
 }
 
+var wordApostrophe = regexp.MustCompile(`(\pL)'(\pL)`)
+
+func hasArgReferences(result shell.ProcessWordResult) bool {
+	return len(result.Matched) != 0 || len(result.Unmatched) != 0
+}
+
 func expandArgs(lex *shell.Lex, s string, args map[string]string, allowArg func(key string) bool) (string, error) {
 	if !strings.ContainsRune(s, '$') {
 		return s, nil
@@ -100,17 +107,27 @@ func expandArgs(lex *shell.Lex, s string, args map[string]string, allowArg func(
 
 	env := envGetterMap(args)
 	result, err := lex.ProcessWordWithMatches(s, env)
-	if len(result.Matched) == 0 && len(result.Unmatched) == 0 {
-		if err == nil {
+	if err != nil && wordApostrophe.MatchString(s) {
+		// An apostrophe in a word like "isn't" can throw off the quoting
+		// around a literal '$VAR'. Only recover if no args would expand.
+		escaped := wordApostrophe.ReplaceAllString(s, `${1}\'${2}`)
+		retry, retryErr := lex.ProcessWordWithMatches(escaped, env)
+		if retryErr == nil && !hasArgReferences(retry) {
+			result, err = retry, nil
+		}
+	}
+
+	// Keep the lexer's unescaping for \$ and single-quoted references.
+	// Otherwise a literal dollar (e.g. a regex anchor) must not strip
+	// unrelated quotes or backslashes.
+	if !hasArgReferences(result) && !strings.Contains(s, `\$`) {
+		if err == nil && !strings.ContainsRune(s, '\'') {
 			return s, nil
 		}
-
-		// A literal quote can make the lexer fail before it reaches a dollar
-		// sign. Check for references without interpreting quotes.
 		rawLex := *lex
 		rawLex.SkipProcessQuotes = true
 		raw, rawErr := rawLex.ProcessWordWithMatches(s, env)
-		if rawErr == nil && len(raw.Matched) == 0 && len(raw.Unmatched) == 0 {
+		if rawErr == nil && !hasArgReferences(raw) {
 			return s, nil
 		}
 	}
