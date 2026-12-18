@@ -109,6 +109,20 @@ func (src *SourceBuild) processBuildArgs(lex *shell.Lex, args map[string]string,
 	}
 	src.Target = updated
 
+	// Build argument values are passed directly to the Dockerfile frontend.
+	// Expand references without removing literal quotes or backslashes.
+	rawLex := *lex
+	rawLex.SkipProcessQuotes = true
+	rawLex.RawEscapes = true
+	for name, value := range SortedMapIter(src.Args) {
+		updated, err := expandArgs(&rawLex, value, args, allowArg)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("arg %q: %w", name, err))
+			continue
+		}
+		src.Args[name] = updated
+	}
+
 	if len(errs) > 0 {
 		return fmt.Errorf("failed to expand args on build source: %w", goerrors.Join(errs...))
 	}
