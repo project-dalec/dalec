@@ -706,6 +706,56 @@ sources:
 	})
 }
 
+func TestSpecSubstituteArgsPreservesLiteralOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+		err   string
+	}{
+		{name: "apostrophe", value: "what's new", want: "what's new"},
+		{name: "backslash", value: `C:\tmp\logs`, want: `C:\tmp\logs`},
+		{name: "trailing dollar", value: `\d+$`, want: `\d+$`},
+		{name: "standalone dollar", value: "what's $ 5", want: "what's $ 5"},
+		{name: "build argument", value: "${VERSION}", want: "1.2.3"},
+		{name: "escaped dollar", value: `\$`, want: "$"},
+		{name: "escaped build argument", value: `\${VERSION}`, want: "${VERSION}"},
+		{name: "single-quoted build argument", value: "'${VERSION}'", want: "${VERSION}"},
+		{name: "mixed escaped and expanded arguments", value: `\${VERSION} ${VERSION}`, want: "${VERSION} 1.2.3"},
+		{name: "mixed quoted and expanded arguments", value: "'${VERSION}' ${VERSION}", want: "${VERSION} 1.2.3"},
+		{name: "quoted argument and apostrophe", value: "'${VERSION}' isn't set", want: "${VERSION} isn't set"},
+		{name: "apostrophe between quoted arguments", value: "'$VERSION' isn't '$UNKNOWN'", want: "$VERSION isn't $UNKNOWN"},
+		{name: "quoted undeclared argument and apostrophe", value: "'$UNKNOWN' isn't set", want: "$UNKNOWN isn't set"},
+		{name: "escaped argument and apostrophe", value: `\${VERSION} isn't set`, want: "${VERSION} isn't set"},
+		{name: "literal quotes and trailing dollar", value: `'foo'\d+$`, want: `'foo'\d+$`},
+		{name: "malformed argument after apostrophe", value: "isn't ${VERSION", err: "matching single-quote"},
+		{name: "active argument before unmatched quote", value: "${VERSION} isn't set", err: "matching single-quote"},
+		{name: "quoted and undeclared arguments", value: "'$VERSION' ${UNKNOWN}", err: `build arg "UNKNOWN" not declared`},
+		{name: "undeclared build argument", value: "${UNKNOWN}", err: `build arg "UNKNOWN" not declared`},
+		{name: "malformed build argument", value: "${VERSION", err: "unsupported modifier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := Spec{
+				Args: map[string]string{"VERSION": "1.2.3"},
+				Tests: []*TestSpec{{
+					Name: "check output",
+					Steps: []TestStep{{
+						Command: "true",
+						Stdout:  CheckOutput{Equals: tc.value},
+					}},
+				}},
+			}
+			err := spec.SubstituteArgs(nil)
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			assert.NilError(t, err)
+			assert.Equal(t, spec.Tests[0].Steps[0].Stdout.Equals, tc.want)
+		})
+	}
+}
+
 func TestSpec_SubstituteBuildArgs(t *testing.T) {
 	spec := &Spec{}
 	assert.NilError(t, spec.SubstituteArgs(nil))
