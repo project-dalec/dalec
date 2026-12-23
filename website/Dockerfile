@@ -1,4 +1,4 @@
 # Use a Dockerfile for the image ref so that Dependabot can update it for us.
-FROM ghcr.io/gohugoio/hugo:v0.172.3@sha256:9a16babd604d23ada7858b9171a4d7d9c5c74c468c71548ba84ef6f4a8b7c050
+FROM ghcr.io/gohugoio/hugo:v0.173.0@sha256:2999045be0c79080ea9a748daa946ef422350040b91e5c1af5c7330763100250
 
 USER root
