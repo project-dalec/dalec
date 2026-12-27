@@ -67,7 +67,7 @@ To verify images, you can use either:
 ### Option 1: Cosign (Recommended)
 
 ```bash
-# Install cosign (see https://docs.sigstore.dev/cosign/installation for more options)
+# Install cosign (see https://docs.sigstore.dev/cosign/system_config/installation/ for more options)
 brew install cosign
 # or
 ARCH=$(uname -m)
