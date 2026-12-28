@@ -53,8 +53,8 @@ func withPip(g *SourceGenerator, srcSt, worker llb.State, path string, opts ...l
 		pipCmd += "mkdir -p " + cacheDir + "; "
 
 		// First, download essential build dependencies that are needed for source builds.
-		// With require_hashes every download must be pinned by the requirements file,
-		// so setuptools and wheel are fetched only if that file lists them.
+		// With require_hashes pip needs a hash for every requirement, so setuptools and
+		// wheel are fetched only if the requirements file lists them.
 		if !g.Pip.RequireHashes {
 			pipCmd += "python3 -m pip download --dest=" + cacheDir + " setuptools wheel"
 

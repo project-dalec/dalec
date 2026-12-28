@@ -421,8 +421,10 @@ type GeneratorPip struct {
 	AllowWheels bool `yaml:"allow_wheels,omitempty" json:"allow_wheels,omitempty"`
 
 	// RequireHashes makes pip require a --hash for every requirement in the requirements file.
-	// The generator then downloads only what that file lists: setuptools and wheel are not added,
-	// so list them, with hashes, if source distributions need them to build.
+	// The generator then does not add setuptools and wheel: list them, with hashes,
+	// if source distributions need them to build.
+	// Hashes cover only the files that the requirements file lists. To prepare a source distribution,
+	// pip may download its build dependencies without checking hashes; use only wheels to avoid that.
 	RequireHashes bool `yaml:"require_hashes,omitempty" json:"require_hashes,omitempty"`
 
 	_sourceMap *sourceMap `yaml:"-" json:"-"`

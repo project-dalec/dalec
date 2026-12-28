@@ -1067,7 +1067,7 @@
 					"type": [
 						"boolean"
 					],
-					"description": "RequireHashes makes pip require a --hash for every requirement in the requirements file.\nThe generator then downloads only what that file lists: setuptools and wheel are not added,\nso list them, with hashes, if source distributions need them to build."
+					"description": "RequireHashes makes pip require a --hash for every requirement in the requirements file.\nThe generator then does not add setuptools and wheel: list them, with hashes,\nif source distributions need them to build.\nHashes cover only the files that the requirements file lists. To prepare a source distribution,\npip may download its build dependencies without checking hashes; use only wheels to avoid that."
 				},
 				"requirements_file": {
 					"type": [
