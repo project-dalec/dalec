@@ -637,8 +637,25 @@ The `pip` generator supports the following configuration options:
 - `requirements_file`: Specify a custom requirements file name (default: "requirements.txt")
 - `index_url`: Specify a custom PyPI index URL
 - `extra_index_urls`: Specify additional PyPI index URLs
+- `allow_wheels`: Download prebuilt wheels instead of only source distributions (default: false)
+- `require_hashes`: Require a `--hash` for every requirement in the requirements file (default: false). The generator then downloads only what that file lists, so add `setuptools` and `wheel`, with hashes, if source distributions need them to build.
 
-The pip generator always uses `--no-binary=:all:` to force source builds for all packages, ensuring architecture independence and reproducible builds.
+By default the pip generator uses `--no-binary=:all:`, so every package is downloaded as a source distribution and built from source.
+
+Set `allow_wheels` for packages that cannot be built from source in the build environment, for example ones that need a Rust toolchain. Wheels are platform-specific: pip picks the ones that match the platform the generator runs on. Combine it with `require_hashes` and a requirements file pinned with `--hash`, so every downloaded file is checked against a known digest:
+
+```yaml
+sources:
+  python-app:
+    git:
+        url: https://github.com/example/python-app.git
+        commit: v1.0.0
+    generate:
+      - pip:
+          requirements_file: requirements.txt # every line pinned with --hash
+          allow_wheels: true
+          require_hashes: true
+```
 
 ```yaml
 sources:

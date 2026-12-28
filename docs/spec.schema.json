@@ -1028,6 +1028,12 @@
 		},
 		"GeneratorPip": {
 			"properties": {
+				"allow_wheels": {
+					"type": [
+						"boolean"
+					],
+					"description": "AllowWheels lets pip download prebuilt wheels instead of only source distributions.\nWheels are platform-specific: pip picks the ones that match the platform the generator runs on."
+				},
 				"extra_index_urls": {
 					"items": {
 						"type": [
@@ -1056,6 +1062,12 @@
 						"array"
 					],
 					"description": "Paths is the list of paths to run the generator on. Used to generate multi-module in a single source."
+				},
+				"require_hashes": {
+					"type": [
+						"boolean"
+					],
+					"description": "RequireHashes makes pip require a --hash for every requirement in the requirements file.\nThe generator then downloads only what that file lists: setuptools and wheel are not added,\nso list them, with hashes, if source distributions need them to build."
 				},
 				"requirements_file": {
 					"type": [

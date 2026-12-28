@@ -52,17 +52,29 @@ func withPip(g *SourceGenerator, srcSt, worker llb.State, path string, opts ...l
 		// Create the cache directory
 		pipCmd += "mkdir -p " + cacheDir + "; "
 
-		// First, download essential build dependencies that are needed for source builds
-		pipCmd += "python3 -m pip download --dest=" + cacheDir + " setuptools wheel"
+		// First, download essential build dependencies that are needed for source builds.
+		// With require_hashes every download must be pinned by the requirements file,
+		// so setuptools and wheel are fetched only if that file lists them.
+		if !g.Pip.RequireHashes {
+			pipCmd += "python3 -m pip download --dest=" + cacheDir + " setuptools wheel"
 
-		if g.Pip.IndexUrl != "" {
-			pipCmd += " --index-url=" + g.Pip.IndexUrl
-		}
-		for _, extraUrl := range g.Pip.ExtraIndexUrls {
-			pipCmd += " --extra-index-url=" + extraUrl
+			if g.Pip.IndexUrl != "" {
+				pipCmd += " --index-url=" + g.Pip.IndexUrl
+			}
+			for _, extraUrl := range g.Pip.ExtraIndexUrls {
+				pipCmd += " --extra-index-url=" + extraUrl
+			}
+			pipCmd += "; "
 		}
 
-		pipCmd += "; python3 -m pip download --no-binary=:all: --dest=" + cacheDir + " --requirement=" + requirementsFile
+		pipCmd += "python3 -m pip download"
+		if !g.Pip.AllowWheels {
+			pipCmd += " --no-binary=:all:"
+		}
+		if g.Pip.RequireHashes {
+			pipCmd += " --require-hashes"
+		}
+		pipCmd += " --dest=" + cacheDir + " --requirement=" + requirementsFile
 
 		// Add custom index URLs for main dependencies if specified
 		if g.Pip.IndexUrl != "" {

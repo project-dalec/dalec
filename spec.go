@@ -416,6 +416,15 @@ type GeneratorPip struct {
 	// ExtraIndexUrls specifies additional PyPI index URLs
 	ExtraIndexUrls []string `yaml:"extra_index_urls,omitempty" json:"extra_index_urls,omitempty"`
 
+	// AllowWheels lets pip download prebuilt wheels instead of only source distributions.
+	// Wheels are platform-specific: pip picks the ones that match the platform the generator runs on.
+	AllowWheels bool `yaml:"allow_wheels,omitempty" json:"allow_wheels,omitempty"`
+
+	// RequireHashes makes pip require a --hash for every requirement in the requirements file.
+	// The generator then downloads only what that file lists: setuptools and wheel are not added,
+	// so list them, with hashes, if source distributions need them to build.
+	RequireHashes bool `yaml:"require_hashes,omitempty" json:"require_hashes,omitempty"`
+
 	_sourceMap *sourceMap `yaml:"-" json:"-"`
 }
 
