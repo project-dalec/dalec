@@ -69,6 +69,14 @@ func (w *rulesWrapper) Envs() fmt.Stringer {
 		fmt.Fprintf(b, "export %s := $(PWD)/site-packages:${PYTHONPATH}\n", "PYTHONPATH")
 	}
 
+	if w.Spec.HasMavens() {
+		// Use the generated Maven repository offline; Maven 3.9 and later read MAVEN_ARGS.
+		// This keeps MAVEN_ARGS set in the spec env.
+		// dh runs debian/rules again with MAVEN_ARGS exported, so filter-out keeps the options from repeating.
+		repoArg := "-Dmaven.repo.local=$(PWD)/" + mavenRepoName
+		fmt.Fprintf(b, "export MAVEN_ARGS := $(strip --offline %s $(filter-out --offline %s,$(MAVEN_ARGS)))\n", repoArg, repoArg)
+	}
+
 	return b
 }
 

@@ -3327,6 +3327,52 @@ func Value() string {
 		})
 	})
 
+	t.Run("maven", func(t *testing.T) {
+		t.Parallel()
+		ctx := startTestSpan(baseCtx, t)
+
+		spec := &dalec.Spec{
+			Name:        "test-build-with-maven",
+			Version:     "0.0.1",
+			Revision:    "1",
+			License:     "MIT",
+			Website:     "https://github.com/project-dalec/dalec",
+			Vendor:      "Dalec",
+			Packager:    "Dalec",
+			Description: "Testing container target with the maven generator",
+			Sources: map[string]dalec.Source{
+				"src": {
+					Generate: []*dalec.SourceGenerator{
+						{Maven: &dalec.GeneratorMaven{}},
+					},
+					Inline: &dalec.SourceInline{
+						Dir: &dalec.SourceInlineDir{
+							Files: map[string]*dalec.SourceInlineFile{
+								"maven.lock": {Contents: mavenFixtureLock},
+							},
+						},
+					},
+				},
+			},
+			Dependencies: &dalec.PackageDependencies{
+				Build: map[string]dalec.PackageConstraints{
+					testConfig.GetPackage("curl"): {},
+				},
+			},
+			Build: dalec.ArtifactBuild{
+				Steps: []dalec.BuildStep{
+					{Command: `case " $MAVEN_ARGS " in *" --offline "*) ;; *) echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1 ;; esac`},
+					{Command: `for arg in $MAVEN_ARGS; do case "$arg" in -Dmaven.repo.local=*) repo="${arg#*=}" ;; esac; done; test -f "$repo/` + mavenFixturePomPath + `"`},
+				},
+			},
+		}
+
+		testEnv.RunTest(ctx, t, func(ctx context.Context, client gwclient.Client) {
+			req := newSolveRequest(withBuildTarget(testConfig.Target.Package), withSpec(ctx, t, spec))
+			solveT(ctx, t, client, req)
+		})
+	})
+
 	t.Run("pip", func(t *testing.T) {
 		t.Parallel()
 		ctx := startTestSpan(baseCtx, t)

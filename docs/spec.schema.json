@@ -996,6 +996,32 @@
 			],
 			"description": "GeneratorGomod is used to generate a go module cache from go module sources"
 		},
+		"GeneratorMaven": {
+			"properties": {
+				"lock_file": {
+					"type": [
+						"string",
+						"null"
+					],
+					"description": "LockFile is the path of the lock file, relative to the generator subpath (default: \"maven.lock\")."
+				},
+				"repository_url": {
+					"type": [
+						"string",
+						"null"
+					],
+					"description": "RepositoryURL is the base URL of the Maven repository to download from\n(default: \"https://repo1.maven.org/maven2\")."
+				}
+			},
+			"additionalProperties": {
+				"not": {}
+			},
+			"type": [
+				"object",
+				"null"
+			],
+			"description": "GeneratorMaven is used to generate a Maven local repository from a lock file."
+		},
 		"GeneratorNodeMod": {
 			"properties": {
 				"paths": {
@@ -1671,7 +1697,7 @@
 					"type": [
 						"array"
 					],
-					"description": "Generate specifies a list of dependency generators to apply to a given source.\n\nGenerators are used to generate additional sources from this source.\nAs an example the `gomod` generator can be used to generate a go module cache from a go source.\nHow a generator operates is dependent on the actual generator.\nGenerators may also cause modifications to the build environment.\n\nCurrently supported generators are: \"gomod\", \"cargohome\", and \"pip\".\nThe \"gomod\" generator will generate a go module cache from the source.\nThe \"cargohome\" generator will generate a cargo home from the source.\nThe \"pip\" generator will generate a pip cache from the source."
+					"description": "Generate specifies a list of dependency generators to apply to a given source.\n\nGenerators are used to generate additional sources from this source.\nAs an example the `gomod` generator can be used to generate a go module cache from a go source.\nHow a generator operates is dependent on the actual generator.\nGenerators may also cause modifications to the build environment.\n\nCurrently supported generators are: \"gomod\", \"cargohome\", \"pip\", and \"maven\".\nThe \"gomod\" generator will generate a go module cache from the source.\nThe \"cargohome\" generator will generate a cargo home from the source.\nThe \"pip\" generator will generate a pip cache from the source.\nThe \"maven\" generator will generate a Maven local repository from a lock file in the source."
 				},
 				"git": {
 					"$ref": "#/$defs/SourceGit"
@@ -1808,6 +1834,10 @@
 					"$ref": "#/$defs/GeneratorGomod",
 					"description": "Gomod is the go module generator."
 				},
+				"maven": {
+					"$ref": "#/$defs/GeneratorMaven",
+					"description": "Maven is the Maven local repository generator."
+				},
 				"nodemod": {
 					"$ref": "#/$defs/GeneratorNodeMod",
 					"description": "NodeMod is the generic node module generator for npm."
@@ -1855,6 +1885,12 @@
 						"nodemod"
 					],
 					"title": "nodemod"
+				},
+				{
+					"required": [
+						"maven"
+					],
+					"title": "maven"
 				}
 			],
 			"description": "SourceGenerator holds the configuration for a source generator."

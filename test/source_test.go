@@ -978,6 +978,50 @@ fn main() {
 `
 )
 
+// A small file from Maven Central and a lock file that lists it, for the maven generator tests.
+const (
+	mavenFixturePomPath = "org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.pom"
+	mavenFixtureLock    = "a7de2e8f79201ac427a360d9583dd5c1c07a6d000d5f131f4ba7e61afab70774  " + mavenFixturePomPath + "\n"
+)
+
+func TestSourceWithMaven(t *testing.T) {
+	t.Parallel()
+
+	spec := &dalec.Spec{
+		Name: "test-dalec-maven-generator",
+		Sources: map[string]dalec.Source{
+			"src": {
+				Inline: &dalec.SourceInline{
+					Dir: &dalec.SourceInlineDir{
+						Files: map[string]*dalec.SourceInlineFile{
+							"maven.lock": {Contents: mavenFixtureLock},
+						},
+					},
+				},
+				Generate: []*dalec.SourceGenerator{
+					{Maven: &dalec.GeneratorMaven{}},
+				},
+			},
+		},
+	}
+
+	testEnv.RunTest(baseCtx, t, func(ctx context.Context, gwc gwclient.Client) {
+		res := solveT(ctx, t, gwc, newSolveRequest(withBuildTarget("debug/maven"), withSpec(ctx, t, spec)))
+		ref, err := res.SingleRef()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		dt, err := ref.ReadFile(ctx, gwclient.ReadRequest{Filename: mavenFixturePomPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(dt), "snappy-java") {
+			t.Fatalf("unexpected contents in %s", mavenFixturePomPath)
+		}
+	})
+}
+
 func TestSourceWithCargohome(t *testing.T) {
 	t.Parallel()
 

@@ -160,7 +160,7 @@ func TestHandlerBuiltinTargets(t *testing.T) {
 }
 
 // TestHandlerDebugDepsWithoutGenerators is a regression test for the debug routes that
-// build generator dependencies. A spec without any gomod or cargohome generator must not
+// build generator dependencies. A spec without any gomod, cargohome or maven generator must not
 // panic the frontend; the routes return an empty result instead.
 func TestHandlerDebugDepsWithoutGenerators(t *testing.T) {
 	t.Parallel()
@@ -177,7 +177,7 @@ func TestHandlerDebugDepsWithoutGenerators(t *testing.T) {
 		},
 	}
 
-	for _, target := range []string{"debug/gomods", "debug/cargohome"} {
+	for _, target := range []string{"debug/gomods", "debug/cargohome", "debug/maven"} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
 			ctx := startTestSpan(baseCtx, t)

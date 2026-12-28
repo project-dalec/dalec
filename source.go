@@ -58,10 +58,11 @@ type Source struct {
 	// How a generator operates is dependent on the actual generator.
 	// Generators may also cause modifications to the build environment.
 	//
-	// Currently supported generators are: "gomod", "cargohome", and "pip".
+	// Currently supported generators are: "gomod", "cargohome", "pip", and "maven".
 	// The "gomod" generator will generate a go module cache from the source.
 	// The "cargohome" generator will generate a cargo home from the source.
 	// The "pip" generator will generate a pip cache from the source.
+	// The "maven" generator will generate a Maven local repository from a lock file in the source.
 	Generate []*SourceGenerator `yaml:"generate,omitempty" json:"generate,omitempty"`
 
 	_sourceMap *sourceMap `json:"-" yaml:"-"`

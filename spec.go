@@ -419,6 +419,27 @@ type GeneratorPip struct {
 	_sourceMap *sourceMap `yaml:"-" json:"-"`
 }
 
+// GeneratorMaven is used to generate a Maven local repository from a lock file.
+//
+// The lock file lists every file the build needs from a Maven repository, one per line,
+// as "<sha256>  <path>", where path is relative to the repository root.
+// This is the format sha256sum prints when run from the root of a local repository.
+// Blank lines and lines starting with "#" are ignored.
+//
+// Each file is downloaded and checked against its sha256 before the build, which
+// then uses the repository offline: MAVEN_ARGS is set to
+// "--offline -Dmaven.repo.local=<repository>", which Maven 3.9 and later read.
+type GeneratorMaven struct {
+	// LockFile is the path of the lock file, relative to the generator subpath (default: "maven.lock").
+	LockFile string `yaml:"lock_file,omitempty" json:"lock_file,omitempty"`
+
+	// RepositoryURL is the base URL of the Maven repository to download from
+	// (default: "https://repo1.maven.org/maven2").
+	RepositoryURL string `yaml:"repository_url,omitempty" json:"repository_url,omitempty"`
+
+	_sourceMap *sourceMap `yaml:"-" json:"-"`
+}
+
 // GeneratorNodeMod is used to generate a node module cache for Yarn or npm.
 type GeneratorNodeMod struct {
 	// Paths is the list of paths to run the generator on. Used to generate multi-module in a single source.
@@ -447,6 +468,9 @@ type SourceGenerator struct {
 
 	// NodeMod is the generic node module generator for npm.
 	NodeMod *GeneratorNodeMod `yaml:"nodemod,omitempty" json:"nodemod,omitempty" jsonschema:"oneof_required=nodemod"`
+
+	// Maven is the Maven local repository generator.
+	Maven *GeneratorMaven `yaml:"maven,omitempty" json:"maven,omitempty" jsonschema:"oneof_required=maven"`
 }
 
 // ArtifactBuild configures a group of steps that are run sequentially along with their outputs to build the artifact(s).

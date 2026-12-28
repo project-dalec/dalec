@@ -377,7 +377,7 @@ Build sources are considered to be "directory" sources.
 ## Generators
 
 Generators are used to generate a source from another source.
-Currently the generators supported are `gomod`, `cargohome`, `pip`, and `nodemod`.
+Currently the generators supported are `gomod`, `cargohome`, `pip`, `nodemod`, and `maven`.
 
 ## Build-time source filters
 
@@ -723,6 +723,51 @@ This will run `npm install` in both the `frontend` and `backend` directories, en
 The `nodemod` generator uses `npm` under the hood to fetch dependencies.
 Depending on the dependencies being fetched, this may result in platform-specific binaries being included in the source
 which makes the produced source packages impure and not portable across different CPU architectures.
+{{< /callout >}}
+
+### Maven
+
+The `maven` generator builds a Maven local repository from a lock file, so that Maven can build without network access.
+The lock file lists every file the build needs from the Maven repository, one per line, as `<sha256>  <path>`, where the path is relative to the repository root.
+Blank lines and lines starting with `#` are ignored.
+
+Adding a maven generator to 1 or more sources causes the following to occur automatically:
+
+1. Download every file listed in the lock files and check it against its sha256
+2. Put all the files in a single Maven local repository
+3. Set `MAVEN_ARGS` to `--offline -Dmaven.repo.local=<repository>` during the build
+
+```yaml
+sources:
+  java-app:
+    git:
+        url: https://github.com/example/java-app.git
+        commit: v1.0.0
+  maven-lock:
+    path: ./
+    context: {}
+    includes:
+      - maven.lock
+    generate:
+      - maven: {} # Downloads the files listed in maven.lock
+```
+
+The `maven` generator supports the following configuration options:
+
+- `lock_file`: The lock file, relative to the generator subpath (default: "maven.lock")
+- `repository_url`: The base URL of the Maven repository to download from (default: "https://repo1.maven.org/maven2")
+
+The lock file uses the format `sha256sum` prints, so one way to make it is from a local repository that an online build filled.
+Leave out the files Maven writes for itself and any artifacts your own build installs:
+
+```console
+$ mvn -Dmaven.repo.local=/tmp/m2 package
+$ cd /tmp/m2 && find * -type f ! -name '_remote.repositories' ! -name 'maven-metadata*' ! -name '*.lastUpdated' ! -name 'resolver-status.properties' | LC_ALL=C sort | xargs sha256sum > /tmp/maven.lock
+```
+
+{{< callout type="info" >}}
+The files are downloaded with `curl` and checked with `sha256sum` in the build worker. Add `curl` to the build dependencies if the worker image does not include it.
+Maven 3.9 and later read `MAVEN_ARGS`. With older versions, pass it on the command line, for example `mvn $MAVEN_ARGS package`.
 {{< /callout >}}
 
 ## Patches

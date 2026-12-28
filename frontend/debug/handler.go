@@ -82,5 +82,15 @@ func Routes(prefix string) []frontend.Route {
 				},
 			},
 		},
+		{
+			FullPath: prefix + "/maven",
+			Handler:  Maven,
+			Info: frontend.Target{
+				Target: bktargets.Target{
+					Name:        prefix + "/maven",
+					Description: "Outputs the Maven repository generated for the spec",
+				},
+			},
+		},
 	}
 }
