@@ -735,7 +735,7 @@ Adding a maven generator to 1 or more sources causes the following to occur auto
 
 1. Download every file listed in the lock files and check it against its sha256
 2. Put all the files in a single Maven local repository
-3. Set `MAVEN_ARGS` to `--offline -Dmaven.repo.local=<repository>` during the build
+3. Set `MAVEN_ARGS` to `--offline -Dmaven.repo.local=<repository>` during the build, keeping any `MAVEN_ARGS` from `build.env`
 
 ```yaml
 sources:

@@ -982,6 +982,11 @@ fn main() {
 const (
 	mavenFixturePomPath = "org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.pom"
 	mavenFixtureLock    = "a7de2e8f79201ac427a360d9583dd5c1c07a6d000d5f131f4ba7e61afab70774  " + mavenFixturePomPath + "\n"
+
+	// mavenFixturePatch adds a second file to mavenFixtureLock.
+	mavenFixturePatchedPomPath = "org/xerial/snappy/snappy-java/1.1.10.4/snappy-java-1.1.10.4.pom"
+	mavenFixturePatch          = "--- a/maven.lock\n+++ b/maven.lock\n@@ -1 +1,2 @@\n " + mavenFixtureLock +
+		"+76a670dee897fc0610413da7035d79b76eb8a4e3c2da9b67fe784ced63858ccd  " + mavenFixturePatchedPomPath + "\n"
 )
 
 func TestSourceWithMaven(t *testing.T) {
@@ -1018,6 +1023,55 @@ func TestSourceWithMaven(t *testing.T) {
 		}
 		if !strings.Contains(string(dt), "snappy-java") {
 			t.Fatalf("unexpected contents in %s", mavenFixturePomPath)
+		}
+	})
+}
+
+// debug/maven applies the patches of the generator source before it fetches the files.
+func TestSourceWithMavenPatched(t *testing.T) {
+	t.Parallel()
+
+	spec := &dalec.Spec{
+		Name: "test-dalec-maven-generator-patched",
+		Sources: map[string]dalec.Source{
+			"src": {
+				Inline: &dalec.SourceInline{
+					Dir: &dalec.SourceInlineDir{
+						Files: map[string]*dalec.SourceInlineFile{
+							"maven.lock": {Contents: mavenFixtureLock},
+						},
+					},
+				},
+				Generate: []*dalec.SourceGenerator{
+					{Maven: &dalec.GeneratorMaven{}},
+				},
+			},
+			"lock-patch": {
+				Inline: &dalec.SourceInline{
+					File: &dalec.SourceInlineFile{Contents: mavenFixturePatch},
+				},
+			},
+		},
+		Patches: map[string][]dalec.PatchSpec{
+			"src": {{Source: "lock-patch"}},
+		},
+	}
+
+	testEnv.RunTest(baseCtx, t, func(ctx context.Context, gwc gwclient.Client) {
+		res := solveT(ctx, t, gwc, newSolveRequest(withBuildTarget("debug/maven"), withSpec(ctx, t, spec)))
+		ref, err := res.SingleRef()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, p := range []string{mavenFixturePomPath, mavenFixturePatchedPomPath} {
+			dt, err := ref.ReadFile(ctx, gwclient.ReadRequest{Filename: p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(dt), "snappy-java") {
+				t.Fatalf("unexpected contents in %s", p)
+			}
 		}
 	})
 }

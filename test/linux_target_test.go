@@ -3360,8 +3360,11 @@ func Value() string {
 				},
 			},
 			Build: dalec.ArtifactBuild{
+				// MAVEN_ARGS set in the spec must be kept.
+				Env: map[string]string{"MAVEN_ARGS": "-Ddalec.test=kept"},
 				Steps: []dalec.BuildStep{
 					{Command: `case " $MAVEN_ARGS " in *" --offline "*) ;; *) echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1 ;; esac`},
+					{Command: `case " $MAVEN_ARGS " in *" -Ddalec.test=kept "*) ;; *) echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1 ;; esac`},
 					{Command: `for arg in $MAVEN_ARGS; do case "$arg" in -Dmaven.repo.local=*) repo="${arg#*=}" ;; esac; done; test -f "$repo/` + mavenFixturePomPath + `"`},
 				},
 			},

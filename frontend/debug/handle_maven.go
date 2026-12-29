@@ -29,10 +29,11 @@ func Maven(ctx context.Context, client gwclient.Client) (*gwclient.Result, error
 
 		// Allow the client to override the worker image
 		// This is useful for keeping pre-built worker images, especially for CI.
-		// The worker needs curl and sha256sum.
+		// The worker needs curl and sha256sum, and patch for sources with patches.
 		worker, ok := inputs[keyMavenWorker]
 		if !ok {
-			worker = llb.Image("buildpack-deps:curl", llb.WithMetaResolver(client), pg)
+			worker = llb.Image("alpine:latest", llb.WithMetaResolver(client), pg).
+				Run(llb.Shlex("apk add --no-cache ca-certificates curl patch"), pg).Root()
 		}
 
 		st := depsOrScratch(spec.MavenDeps(sOpt, worker, dalec.Platform(platform), pg))
