@@ -727,47 +727,61 @@ which makes the produced source packages impure and not portable across differen
 
 ### Maven
 
-The `maven` generator builds a Maven local repository from a lock file, so that Maven can build without network access.
-The lock file lists every file the build needs from the Maven repository, one per line, as `<sha256>  <path>`, where the path is relative to the repository root.
-Blank lines and lines starting with `#` are ignored.
+The `maven` generator fills a Maven local repository with the dependencies of a Maven project, so that Maven can build without network access.
+It runs `mvn dependency:go-offline` in the source with network access, using the `mvn` from the build dependencies, so add Maven and a JDK to the build dependencies.
 
 Adding a maven generator to 1 or more sources causes the following to occur automatically:
 
-1. Download every file listed in the lock files and check it against its sha256
-2. Put all the files in a single Maven local repository
-3. Set `MAVEN_ARGS` to `--offline -Dmaven.repo.local=<repository>` during the build, keeping any `MAVEN_ARGS` from `build.env`
+1. Run `mvn dependency:go-offline` (or the configured goals) in the source, after its patches are applied
+2. Put everything Maven downloads in a single Maven local repository
+3. During the build, set `MAVEN_REPO_LOCAL` to the repository and `MAVEN_ARGS` to `--offline -Dmaven.repo.local=$MAVEN_REPO_LOCAL`, keeping any `MAVEN_ARGS` from `build.env`
 
 ```yaml
 sources:
   java-app:
     git:
-        url: https://github.com/example/java-app.git
-        commit: v1.0.0
-  maven-lock:
-    path: ./
-    context: {}
-    includes:
-      - maven.lock
+      url: https://github.com/example/java-app.git
+      commit: v1.0.0
     generate:
-      - maven: {} # Downloads the files listed in maven.lock
+      - maven:
+          # The profiles and properties the build uses, so that the same dependencies are resolved
+          args: ["-Pdist", "-Dnetty.version=4.2.21.Final"]
+
+dependencies:
+  build:
+    maven: {}
+    msopenjdk-21: {}
 ```
 
 The `maven` generator supports the following configuration options:
 
-- `lock_file`: The lock file, relative to the generator subpath (default: "maven.lock")
-- `repository_url`: The base URL of the Maven repository to download from (default: "https://repo1.maven.org/maven2")
+- `paths`: The directories to run `mvn` in, relative to the generator subpath (default: `["."]`)
+- `args`: Extra arguments for `mvn`, such as profiles (`-P`), properties (`-D`) or a settings file (`-s`)
+- `goals`: The goals that resolve the dependencies (default: `["dependency:go-offline"]`)
 
-The lock file uses the format `sha256sum` prints, so one way to make it is from a local repository that an online build filled.
-Leave out the files Maven writes for itself and any artifacts your own build installs:
+Maven runs each goal with the project's configuration of its plugin, including the plugin version that the project pins and any `default-cli` execution configuration, which applies to goals run from the command line and can leave out dependencies (for example `<includeScope>runtime</includeScope>`).
+To run another version without that configuration, give the full plugin coordinates and an execution id that the project doesn't define, for example `org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline@dalec`.
 
-```console
-$ mvn -Dmaven.repo.local=/tmp/m2 package
-$ cd /tmp/m2 && find * -type f ! -name '_remote.repositories' ! -name 'maven-metadata*' ! -name '*.lastUpdated' ! -name 'resolver-status.properties' | LC_ALL=C sort | xargs sha256sum > /tmp/maven.lock
+`dependency:go-offline` resolves the project's dependencies and plugins, but not the artifacts that some plugins resolve only while they run, such as a compiler bridge or a `protoc` binary.
+Add each file that the offline build reports missing as an `http` source with a digest, and copy it into the repository before running Maven:
+
+```yaml
+sources:
+  protoc:
+    http:
+      url: https://repo1.maven.org/maven2/com/google/protobuf/protoc/4.33.5/protoc-4.33.5-linux-x86_64.exe
+      digest: sha256:<digest of the file>
+
+build:
+  steps:
+    - command: |
+        install -D -m 0755 protoc "$MAVEN_REPO_LOCAL/com/google/protobuf/protoc/4.33.5/protoc-4.33.5-linux-x86_64.exe"
+        cd java-app && mvn package
 ```
 
 {{< callout type="info" >}}
-The files are downloaded with `curl` and checked with `sha256sum` in the build worker. Add `curl` to the build dependencies if the worker image does not include it.
 Maven 3.9 and later read `MAVEN_ARGS`. With older versions, pass it on the command line, for example `mvn $MAVEN_ARGS package`.
+The repository can hold platform-specific files, such as native libraries or binaries for the build platform.
 {{< /callout >}}
 
 ## Patches

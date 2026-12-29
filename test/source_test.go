@@ -978,16 +978,67 @@ fn main() {
 `
 )
 
-// A small file from Maven Central and a lock file that lists it, for the maven generator tests.
+// A Maven project with one small dependency, for the maven generator tests.
+// It pins maven-dependency-plugin to a version that older Maven releases run.
 const (
-	mavenFixturePomPath = "org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.pom"
-	mavenFixtureLock    = "a7de2e8f79201ac427a360d9583dd5c1c07a6d000d5f131f4ba7e61afab70774  " + mavenFixturePomPath + "\n"
+	mavenFixtureDep     = "    <dependency><groupId>javax.inject</groupId><artifactId>javax.inject</artifactId><version>1</version></dependency>\n"
+	mavenFixtureJarPath = "javax/inject/javax.inject/1/javax.inject-1.jar"
+	mavenFixturePom     = `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>io.github.project-dalec.test</groupId>
+  <artifactId>maven-generator</artifactId>
+  <version>0.0.1</version>
+  <packaging>pom</packaging>
+  <dependencies>
+` + mavenFixtureDep + `  </dependencies>
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <version>3.6.1</version>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+</project>
+`
 
-	// mavenFixturePatch adds a second file to mavenFixtureLock.
-	mavenFixturePatchedPomPath = "org/xerial/snappy/snappy-java/1.1.10.4/snappy-java-1.1.10.4.pom"
-	mavenFixturePatch          = "--- a/maven.lock\n+++ b/maven.lock\n@@ -1 +1,2 @@\n " + mavenFixtureLock +
-		"+76a670dee897fc0610413da7035d79b76eb8a4e3c2da9b67fe784ced63858ccd  " + mavenFixturePatchedPomPath + "\n"
+	// mavenFixturePatch adds a second dependency to mavenFixturePom.
+	mavenFixturePatchedJarPath = "aopalliance/aopalliance/1.0/aopalliance-1.0.jar"
+	mavenFixturePatch          = "--- a/pom.xml\n+++ b/pom.xml\n@@ -8 +8,2 @@\n " + mavenFixtureDep +
+		"+    <dependency><groupId>aopalliance</groupId><artifactId>aopalliance</artifactId><version>1.0</version></dependency>\n"
 )
+
+func mavenFixtureSource() dalec.Source {
+	return dalec.Source{
+		Inline: &dalec.SourceInline{
+			Dir: &dalec.SourceInlineDir{
+				Files: map[string]*dalec.SourceInlineFile{
+					"pom.xml": {Contents: mavenFixturePom},
+				},
+			},
+		},
+		Generate: []*dalec.SourceGenerator{
+			{Maven: &dalec.GeneratorMaven{}},
+		},
+	}
+}
+
+// checkMavenRepo checks that the repository has the files and none of Maven's tracking files.
+func checkMavenRepo(ctx context.Context, t *testing.T, ref gwclient.Reference, files ...string) {
+	t.Helper()
+	for _, f := range files {
+		if _, err := ref.StatFile(ctx, gwclient.StatRequest{Path: f}); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		tracking := filepath.Join(filepath.Dir(f), "_remote.repositories")
+		if _, err := ref.StatFile(ctx, gwclient.StatRequest{Path: tracking}); err == nil {
+			t.Fatalf("%s should have been removed", tracking)
+		}
+	}
+}
 
 func TestSourceWithMaven(t *testing.T) {
 	t.Parallel()
@@ -995,18 +1046,7 @@ func TestSourceWithMaven(t *testing.T) {
 	spec := &dalec.Spec{
 		Name: "test-dalec-maven-generator",
 		Sources: map[string]dalec.Source{
-			"src": {
-				Inline: &dalec.SourceInline{
-					Dir: &dalec.SourceInlineDir{
-						Files: map[string]*dalec.SourceInlineFile{
-							"maven.lock": {Contents: mavenFixtureLock},
-						},
-					},
-				},
-				Generate: []*dalec.SourceGenerator{
-					{Maven: &dalec.GeneratorMaven{}},
-				},
-			},
+			"src": mavenFixtureSource(),
 		},
 	}
 
@@ -1016,44 +1056,26 @@ func TestSourceWithMaven(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-
-		dt, err := ref.ReadFile(ctx, gwclient.ReadRequest{Filename: mavenFixturePomPath})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(dt), "snappy-java") {
-			t.Fatalf("unexpected contents in %s", mavenFixturePomPath)
-		}
+		checkMavenRepo(ctx, t, ref, mavenFixtureJarPath)
 	})
 }
 
-// debug/maven applies the patches of the generator source before it fetches the files.
+// debug/maven applies the patches of the generator source before it resolves the dependencies.
 func TestSourceWithMavenPatched(t *testing.T) {
 	t.Parallel()
 
 	spec := &dalec.Spec{
 		Name: "test-dalec-maven-generator-patched",
 		Sources: map[string]dalec.Source{
-			"src": {
-				Inline: &dalec.SourceInline{
-					Dir: &dalec.SourceInlineDir{
-						Files: map[string]*dalec.SourceInlineFile{
-							"maven.lock": {Contents: mavenFixtureLock},
-						},
-					},
-				},
-				Generate: []*dalec.SourceGenerator{
-					{Maven: &dalec.GeneratorMaven{}},
-				},
-			},
-			"lock-patch": {
+			"src": mavenFixtureSource(),
+			"pom-patch": {
 				Inline: &dalec.SourceInline{
 					File: &dalec.SourceInlineFile{Contents: mavenFixturePatch},
 				},
 			},
 		},
 		Patches: map[string][]dalec.PatchSpec{
-			"src": {{Source: "lock-patch"}},
+			"src": {{Source: "pom-patch"}},
 		},
 	}
 
@@ -1063,16 +1085,7 @@ func TestSourceWithMavenPatched(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-
-		for _, p := range []string{mavenFixturePomPath, mavenFixturePatchedPomPath} {
-			dt, err := ref.ReadFile(ctx, gwclient.ReadRequest{Filename: p})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(dt), "snappy-java") {
-				t.Fatalf("unexpected contents in %s", p)
-			}
-		}
+		checkMavenRepo(ctx, t, ref, mavenFixtureJarPath, mavenFixturePatchedJarPath)
 	})
 }
 

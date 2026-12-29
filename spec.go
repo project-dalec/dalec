@@ -419,23 +419,29 @@ type GeneratorPip struct {
 	_sourceMap *sourceMap `yaml:"-" json:"-"`
 }
 
-// GeneratorMaven is used to generate a Maven local repository from a lock file.
+// GeneratorMaven is used to generate a Maven local repository with the
+// dependencies of a Maven project.
 //
-// The lock file lists every file the build needs from a Maven repository, one per line,
-// as "<sha256>  <path>", where path is relative to the repository root.
-// This is the format sha256sum prints when run from the root of a local repository.
-// Blank lines and lines starting with "#" are ignored.
-//
-// Each file is downloaded and checked against its sha256 before the build, which
-// then uses the repository offline: MAVEN_ARGS is set to
-// "--offline -Dmaven.repo.local=<repository>", which Maven 3.9 and later read.
+// The generator runs "mvn dependency:go-offline", or the configured goals, in
+// the project with network access, using mvn from the build dependencies. The
+// build then uses the repository offline: MAVEN_REPO_LOCAL is set to its path
+// and MAVEN_ARGS to "--offline -Dmaven.repo.local=$MAVEN_REPO_LOCAL", which
+// Maven 3.9 and later read. Files that the goals do not resolve, such as
+// artifacts that plugins resolve while they run, can be added as http sources
+// and copied into MAVEN_REPO_LOCAL by the build steps.
 type GeneratorMaven struct {
-	// LockFile is the path of the lock file, relative to the generator subpath (default: "maven.lock").
-	LockFile string `yaml:"lock_file,omitempty" json:"lock_file,omitempty"`
+	// Paths is the list of directories to run mvn in, relative to the
+	// generator subpath (default: ["."]).
+	Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
 
-	// RepositoryURL is the base URL of the Maven repository to download from
-	// (default: "https://repo1.maven.org/maven2").
-	RepositoryURL string `yaml:"repository_url,omitempty" json:"repository_url,omitempty"`
+	// Args are extra arguments for mvn, such as the profiles (-P) and
+	// properties (-D) that the build uses, so that the generator resolves the
+	// same dependencies as the build.
+	Args []string `yaml:"args,omitempty" json:"args,omitempty"`
+
+	// Goals are the Maven goals that resolve the dependencies
+	// (default: ["dependency:go-offline"]).
+	Goals []string `yaml:"goals,omitempty" json:"goals,omitempty"`
 
 	_sourceMap *sourceMap `yaml:"-" json:"-"`
 }

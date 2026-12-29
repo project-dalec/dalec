@@ -1,9 +1,7 @@
 package dalec
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,9 +17,9 @@ import (
 func newMavenTestSpec(gens ...*SourceGenerator) *Spec {
 	spec := &Spec{
 		Sources: map[string]Source{
-			"deps": {
+			"app": {
 				Inline: &SourceInline{Dir: &SourceInlineDir{Files: map[string]*SourceInlineFile{
-					"maven.lock": {Contents: "# no files\n"},
+					"pom.xml": {Contents: "<project/>\n"},
 				}}},
 				Generate: gens,
 			},
@@ -31,8 +29,8 @@ func newMavenTestSpec(gens ...*SourceGenerator) *Spec {
 	return spec
 }
 
-// mavenFetchExecs returns the fetch execs in the spec's Maven repository state.
-func mavenFetchExecs(t *testing.T, spec *Spec) []*pb.ExecOp {
+// mavenExecs returns the mvn execs in the spec's Maven repository state.
+func mavenExecs(t *testing.T, spec *Spec) []*pb.ExecOp {
 	t.Helper()
 
 	sOpt := SourceOpts{SourceFilter: func() (SourceFilterConfig, error) {
@@ -49,7 +47,7 @@ func mavenFetchExecs(t *testing.T, spec *Spec) []*pb.ExecOp {
 		var op pb.Op
 		assert.NilError(t, op.UnmarshalVT(dt))
 		e := op.GetExec()
-		if args := e.GetMeta().GetArgs(); len(args) > 3 && args[3] == mavenFetchArgv0 {
+		if args := e.GetMeta().GetArgs(); len(args) > 3 && args[3] == mavenResolveArgv0 {
 			execs = append(execs, e)
 		}
 	}
@@ -71,41 +69,42 @@ func TestMavenDeps(t *testing.T) {
 		spec := newMavenTestSpec(&SourceGenerator{Maven: &GeneratorMaven{}})
 		assert.Check(t, spec.HasMavens())
 
-		execs := mavenFetchExecs(t, spec)
+		execs := mavenExecs(t, spec)
 		assert.Assert(t, is.Len(execs, 1))
-		assert.Check(t, is.DeepEqual(execs[0].GetMeta().GetArgs(), []string{
-			"/bin/sh", "-c", mavenFetchScript, mavenFetchArgv0,
-			"/work/src/deps/maven.lock", mavenRepoDir, defaultMavenRepositoryURL,
+		meta := execs[0].GetMeta()
+		assert.Check(t, is.DeepEqual(meta.GetArgs(), []string{
+			"/bin/sh", "-c", mavenResolveScript, mavenResolveArgv0, mavenRepoDir, defaultMavenGoal,
 		}))
+		assert.Check(t, is.Equal(meta.GetCwd(), "/work/src/app"))
 
-		var repoIsOutput, srcIsReadonly bool
+		var repoIsOutput, srcIsWritable bool
 		for _, m := range execs[0].GetMounts() {
 			switch m.GetDest() {
 			case mavenRepoDir:
 				repoIsOutput = m.GetOutput() != int64(pb.SkipOutput)
 			case "/work/src":
-				srcIsReadonly = m.GetReadonly()
+				srcIsWritable = !m.GetReadonly()
 			}
 		}
 		assert.Check(t, repoIsOutput, "the repository mount should be an output")
-		assert.Check(t, srcIsReadonly, "the source mount should be read-only")
+		assert.Check(t, srcIsWritable, "mvn may write to the project directory")
 	})
 
-	t.Run("subpath, lock file and repository URL", func(t *testing.T) {
+	t.Run("subpath, paths, args and goals", func(t *testing.T) {
 		t.Parallel()
 		spec := newMavenTestSpec(
-			&SourceGenerator{Subpath: "sub", Maven: &GeneratorMaven{LockFile: "m2.lock"}},
-			&SourceGenerator{Maven: &GeneratorMaven{RepositoryURL: "https://maven.example.test/maven2/"}},
+			&SourceGenerator{Subpath: "sub", Maven: &GeneratorMaven{Paths: []string{"a", "b"}, Args: []string{"-Pdist", "-Dx=a b"}}},
+			&SourceGenerator{Maven: &GeneratorMaven{Goals: []string{"dependency:resolve", "dependency:resolve-plugins"}}},
 		)
 
-		got := map[string]string{}
-		for _, e := range mavenFetchExecs(t, spec) {
-			args := e.GetMeta().GetArgs()
-			got[args[4]] = args[6]
+		got := map[string][]string{}
+		for _, e := range mavenExecs(t, spec) {
+			got[e.GetMeta().GetCwd()] = e.GetMeta().GetArgs()[4:]
 		}
-		assert.Check(t, is.DeepEqual(got, map[string]string{
-			"/work/src/deps/sub/m2.lock": defaultMavenRepositoryURL,
-			"/work/src/deps/maven.lock":  "https://maven.example.test/maven2/",
+		assert.Check(t, is.DeepEqual(got, map[string][]string{
+			"/work/src/app/sub/a": {mavenRepoDir, "-Pdist", "-Dx=a b", defaultMavenGoal},
+			"/work/src/app/sub/b": {mavenRepoDir, "-Pdist", "-Dx=a b", defaultMavenGoal},
+			"/work/src/app":       {mavenRepoDir, "dependency:resolve", "dependency:resolve-plugins"},
 		}))
 	})
 }
@@ -119,13 +118,12 @@ func TestGeneratorMavenValidate(t *testing.T) {
 		wantErr string
 	}{
 		{name: "defaults"},
-		{name: "lock file in a subdirectory", gen: GeneratorMaven{LockFile: "locks/maven.lock"}},
-		{name: "https repository", gen: GeneratorMaven{RepositoryURL: "https://maven.example.test/maven2"}},
-		{name: "absolute lock file", gen: GeneratorMaven{LockFile: "/maven.lock"}, wantErr: "lock_file"},
-		{name: "lock file outside the source", gen: GeneratorMaven{LockFile: "../maven.lock"}, wantErr: "lock_file"},
-		{name: "repository without a scheme", gen: GeneratorMaven{RepositoryURL: "maven.example.test/maven2"}, wantErr: "repository_url"},
-		{name: "unsupported scheme", gen: GeneratorMaven{RepositoryURL: "ftp://maven.example.test/maven2"}, wantErr: "repository_url"},
-		{name: "quote in repository", gen: GeneratorMaven{RepositoryURL: `https://maven.example.test/"maven2`}, wantErr: "repository_url"},
+		{name: "paths, args and goals", gen: GeneratorMaven{Paths: []string{".", "sub/dir"}, Args: []string{"-Pdist", "-Dx=y"}, Goals: []string{"dependency:resolve", "dependency:resolve-plugins"}}},
+		{name: "absolute path", gen: GeneratorMaven{Paths: []string{"/app"}}, wantErr: "paths[0]"},
+		{name: "path outside the source", gen: GeneratorMaven{Paths: []string{".", "../app"}}, wantErr: "paths[1]"},
+		{name: "empty path", gen: GeneratorMaven{Paths: []string{""}}, wantErr: "paths[0]"},
+		{name: "option as a goal", gen: GeneratorMaven{Goals: []string{"-Pdist"}}, wantErr: "goals[0]"},
+		{name: "empty goal", gen: GeneratorMaven{Goals: []string{"dependency:go-offline", ""}}, wantErr: "goals[1]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -139,102 +137,66 @@ func TestGeneratorMavenValidate(t *testing.T) {
 	}
 }
 
-func TestMavenFetchScript(t *testing.T) {
+// fakeMvn records its arguments and writes what Maven writes to a local repository.
+const fakeMvn = `#!/bin/sh
+set -eu
+printf '%s\n' "$@" >"$FAKE_MVN_ARGS"
+for arg in "$@"; do
+    case "$arg" in -Dmaven.repo.local=*) repo="${arg#*=}" ;; esac
+done
+mkdir -p "$repo/org/example/lib/1.0"
+cd "$repo/org/example/lib"
+touch 1.0/lib-1.0.jar 1.0/lib-1.0.pom 1.0/_remote.repositories 1.0/lib-1.0.jar.lastUpdated maven-metadata-central.xml resolver-status.properties
+`
+
+func TestMavenResolveScript(t *testing.T) {
 	t.Parallel()
-
-	for _, tool := range []string{"sh", "curl", "sha256sum"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is required for this test: %v", tool, err)
-		}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is required to run the script")
 	}
 
-	sum := func(s string) string {
-		return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))
-	}
+	bin := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(bin, "mvn"), []byte(fakeMvn), 0o755))
 
-	// A file:// URL stands in for the remote Maven repository.
-	remote := t.TempDir()
-	files := map[string]string{
-		"org/example/lib/1.0/lib-1.0.jar": "jar contents",
-		"org/example/lib/1.0/lib-1.0.pom": "pom contents",
-	}
-	var lock strings.Builder
-	lock.WriteString("# org.example:lib:1.0\n\n")
-	for _, p := range SortMapKeys(files) {
-		assert.NilError(t, os.MkdirAll(filepath.Join(remote, filepath.Dir(p)), 0o755))
-		assert.NilError(t, os.WriteFile(filepath.Join(remote, p), []byte(files[p]), 0o644))
-		fmt.Fprintf(&lock, "%s  %s\n", sum(files[p]), p)
-	}
-
-	fetch := func(t *testing.T, lockContents string, env ...string) (string, string, error) {
-		t.Helper()
-		dir := t.TempDir()
-		lockFile := filepath.Join(dir, "maven.lock")
-		assert.NilError(t, os.WriteFile(lockFile, []byte(lockContents), 0o644))
-		repo := filepath.Join(dir, "repository")
-
-		var stderr bytes.Buffer
-		cmd := exec.Command("sh", "-c", mavenFetchScript, mavenFetchArgv0, lockFile, repo, "file://"+remote+"/")
-		cmd.Env = append(os.Environ(), env...)
-		cmd.Stderr = &stderr
-		err := cmd.Run()
-		return repo, stderr.String(), err
-	}
-
-	checkRepo := func(t *testing.T, repo string) {
-		t.Helper()
-		for p, contents := range files {
-			dt, err := os.ReadFile(filepath.Join(repo, p))
-			assert.NilError(t, err)
-			assert.Check(t, is.Equal(string(dt), contents))
-		}
-	}
-
-	t.Run("curl without --parallel", func(t *testing.T) {
+	t.Run("resolves and removes tracking files", func(t *testing.T) {
 		t.Parallel()
-		curl, err := exec.LookPath("curl")
+		repo := filepath.Join(t.TempDir(), "repository")
+		argsFile := filepath.Join(t.TempDir(), "args")
+
+		cmd := exec.Command("sh", "-c", mavenResolveScript, mavenResolveArgv0, repo, "-Pdist", "-Dx=a b", defaultMavenGoal)
+		cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "FAKE_MVN_ARGS=" + argsFile}
+		out, err := cmd.CombinedOutput()
+		assert.NilError(t, err, string(out))
+
+		args, err := os.ReadFile(argsFile)
 		assert.NilError(t, err)
+		assert.Check(t, is.DeepEqual(strings.Split(strings.TrimSuffix(string(args), "\n"), "\n"), []string{
+			"--batch-mode", "-Dmaven.repo.local=" + repo, "-Pdist", "-Dx=a b", defaultMavenGoal,
+		}))
 
-		// Stand in for curl older than 7.66, which rejects --parallel.
-		bin := t.TempDir()
-		shim := fmt.Sprintf("#!/bin/sh\nfor arg; do [ \"$arg\" != --parallel ] || exit 2; done\nexec %q \"$@\"\n", curl)
-		assert.NilError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(shim), 0o755))
-
-		repo, stderr, err := fetch(t, lock.String(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		assert.NilError(t, err, stderr)
-		checkRepo(t, repo)
-	})
-
-	t.Run("fetches and verifies every file", func(t *testing.T) {
-		t.Parallel()
-		// Leave out the final newline: the last line must still be read.
-		repo, stderr, err := fetch(t, strings.TrimSuffix(lock.String(), "\n"))
-		assert.NilError(t, err, stderr)
-		checkRepo(t, repo)
-	})
-
-	t.Run("no curl", func(t *testing.T) {
-		t.Parallel()
-		_, stderr, err := fetch(t, lock.String(), "PATH="+t.TempDir())
-		assert.Check(t, err != nil, "expected the fetch to fail")
-		assert.Check(t, is.Contains(stderr, "curl is required"))
-	})
-
-	for _, tc := range []struct {
-		name, lock, wantErr string
-	}{
-		{name: "checksum mismatch", lock: sum("other") + "  org/example/lib/1.0/lib-1.0.jar\n", wantErr: "checksum mismatch"},
-		{name: "parent directory", lock: sum("x") + "  org/../../outside.jar\n", wantErr: "invalid path"},
-		{name: "absolute path", lock: sum("x") + "  /tmp/outside.jar\n", wantErr: "invalid path"},
-		{name: "short sha256", lock: "0123abcd  org/example/lib/1.0/lib-1.0.jar\n", wantErr: "invalid sha256"},
-		{name: "extra field", lock: sum("x") + "  a.jar b.jar\n", wantErr: "invalid line"},
-		{name: "no files", lock: "# nothing to fetch\n", wantErr: "no files listed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			_, stderr, err := fetch(t, tc.lock)
-			assert.Check(t, err != nil, "expected the fetch to fail")
-			assert.Check(t, is.Contains(stderr, tc.wantErr))
+		var files []string
+		err = filepath.WalkDir(repo, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(repo, p)
+			files = append(files, filepath.ToSlash(rel))
+			return err
 		})
-	}
+		assert.NilError(t, err)
+		assert.Check(t, is.DeepEqual(files, []string{
+			"org/example/lib/1.0/lib-1.0.jar",
+			"org/example/lib/1.0/lib-1.0.pom",
+			"org/example/lib/maven-metadata-central.xml",
+		}))
+	})
+
+	t.Run("no mvn", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command("sh", "-c", mavenResolveScript, mavenResolveArgv0, t.TempDir(), defaultMavenGoal)
+		cmd.Env = []string{"PATH=" + t.TempDir()}
+		out, err := cmd.CombinedOutput()
+		assert.Check(t, err != nil, "expected the script to fail without mvn")
+		assert.Check(t, is.Contains(string(out), "mvn is required"))
+	})
 }

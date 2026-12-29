@@ -3341,31 +3341,20 @@ func Value() string {
 			Packager:    "Dalec",
 			Description: "Testing container target with the maven generator",
 			Sources: map[string]dalec.Source{
-				"src": {
-					Generate: []*dalec.SourceGenerator{
-						{Maven: &dalec.GeneratorMaven{}},
-					},
-					Inline: &dalec.SourceInline{
-						Dir: &dalec.SourceInlineDir{
-							Files: map[string]*dalec.SourceInlineFile{
-								"maven.lock": {Contents: mavenFixtureLock},
-							},
-						},
-					},
-				},
+				"src": mavenFixtureSource(),
 			},
 			Dependencies: &dalec.PackageDependencies{
 				Build: map[string]dalec.PackageConstraints{
-					testConfig.GetPackage("curl"): {},
+					testConfig.GetPackage("maven"): {},
 				},
 			},
 			Build: dalec.ArtifactBuild{
 				// MAVEN_ARGS set in the spec must be kept.
 				Env: map[string]string{"MAVEN_ARGS": "-Ddalec.test=kept"},
 				Steps: []dalec.BuildStep{
-					{Command: `case " $MAVEN_ARGS " in *" --offline "*) ;; *) echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1 ;; esac`},
-					{Command: `case " $MAVEN_ARGS " in *" -Ddalec.test=kept "*) ;; *) echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1 ;; esac`},
-					{Command: `for arg in $MAVEN_ARGS; do case "$arg" in -Dmaven.repo.local=*) repo="${arg#*=}" ;; esac; done; test -f "$repo/` + mavenFixturePomPath + `"`},
+					{Command: `test "$MAVEN_ARGS" = "--offline -Dmaven.repo.local=$MAVEN_REPO_LOCAL -Ddalec.test=kept" || { echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1; }`},
+					// Maven before 3.9 does not read MAVEN_ARGS, so pass it on the command line too.
+					{Command: `cd src && mvn --batch-mode $MAVEN_ARGS dependency:copy-dependencies -DoutputDirectory=deps && test -f deps/javax.inject-1.jar`},
 				},
 			},
 		}

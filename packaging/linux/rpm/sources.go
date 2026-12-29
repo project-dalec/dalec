@@ -73,9 +73,11 @@ func buildScript(spec *dalec.Spec) string {
 	}
 
 	if spec.HasMavens() {
-		// Use the generated Maven repository offline; Maven 3.9 and later read MAVEN_ARGS.
+		// Use the generated Maven repository offline (Maven 3.9 and later read MAVEN_ARGS),
+		// and tell the build steps where it is, so that they can add files to it.
 		// This comes after the spec env so that MAVEN_ARGS set there are kept.
-		fmt.Fprintln(b, "export MAVEN_ARGS=\"--offline -Dmaven.repo.local=$(pwd)/"+mavenRepoName+"${MAVEN_ARGS:+ ${MAVEN_ARGS}}\"")
+		fmt.Fprintln(b, `export MAVEN_REPO_LOCAL="$(pwd)/`+mavenRepoName+`"`)
+		fmt.Fprintln(b, `export MAVEN_ARGS="--offline -Dmaven.repo.local=${MAVEN_REPO_LOCAL}${MAVEN_ARGS:+ ${MAVEN_ARGS}}"`)
 	}
 
 	for _, step := range t.Steps {

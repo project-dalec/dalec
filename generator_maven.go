@@ -3,7 +3,6 @@ package dalec
 import (
 	"context"
 	goerrors "errors"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,56 +16,29 @@ const (
 	// mavenRepoDir is where the maven generator assembles the Maven local repository.
 	mavenRepoDir = "/maven/repository"
 
-	// mavenFetchArgv0 is the name the fetch script runs as ($0).
-	mavenFetchArgv0 = "dalec-maven-fetch"
+	// mavenResolveArgv0 is the name the resolve script runs as ($0).
+	mavenResolveArgv0 = "dalec-maven-resolve"
 
-	defaultMavenLockFile      = "maven.lock"
-	defaultMavenRepositoryURL = "https://repo1.maven.org/maven2"
+	defaultMavenGoal = "dependency:go-offline"
 )
 
-// mavenFetchScript downloads every file listed in a lock file into a Maven
-// local repository and checks each file against its sha256 in the lock file.
-// Arguments: the lock file, the repository directory and the base URL of the
-// remote repository. See [GeneratorMaven] for the lock file format.
-const mavenFetchScript = `set -eu
-lock="$1" repo="$2" url="${3%/}"
-command -v curl >/dev/null 2>&1 || {
-    echo "maven: curl is required to fetch the files listed in $lock; add curl to the build dependencies" >&2
+// mavenResolveScript runs mvn with the Maven local repository given as its
+// first argument and the rest of its arguments, so that the goals resolve the
+// project's dependencies and plugins into that repository.
+//
+// It then deletes the files Maven writes to track where each file came from and
+// when it last checked for updates. They hold timestamps, and in offline mode
+// Maven refuses a file that its tracking says came from a repository the build
+// does not use, even though the file is there.
+const mavenResolveScript = `set -eu
+repo="$1"
+shift
+command -v mvn >/dev/null 2>&1 || {
+    echo "maven: mvn is required to resolve dependencies; add maven and a JDK to the build dependencies" >&2
     exit 1
 }
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
-fail() {
-    echo "maven lock file $lock: $*" >&2
-    exit 1
-}
-n=0
-while read -r sum path rest || [ -n "$sum" ]; do
-    case "$sum" in "" | "#"*) continue ;; esac
-    [ -z "$rest" ] || fail "invalid line: $sum $path $rest"
-    case "$sum" in *[!0-9a-fA-F]*) fail "invalid sha256: $sum" ;; esac
-    [ "${#sum}" -eq 64 ] || fail "invalid sha256: $sum"
-    case "/$path/" in
-    //* | *//* | */./* | */../* | *[!A-Za-z0-9._+~/-]*) fail "invalid path: $path" ;;
-    esac
-    printf '%s  %s\n' "$sum" "$path" >>"$tmp/sha256sums"
-    printf 'url = "%s/%s"\noutput = "%s/%s"\n' "$url" "$path" "$repo" "$path" >>"$tmp/curl.conf"
-    n=$((n + 1))
-done <"$lock"
-[ "$n" -gt 0 ] || fail "no files listed"
-mkdir -p "$repo"
-# --parallel needs curl 7.66 and --retry-all-errors 7.71; older curl fetches one file at a time.
-set -- --retry 5
-if curl --disable --parallel --retry-all-errors --version >/dev/null 2>&1; then
-    set -- "$@" --retry-all-errors --parallel --parallel-max 8
-fi
-curl --disable --fail --fail-early --silent --show-error --location --create-dirs "$@" --config "$tmp/curl.conf"
-cd "$repo"
-if ! sha256sum -c "$tmp/sha256sums" >"$tmp/check.log" 2>&1; then
-    grep -v ': OK$' "$tmp/check.log" >&2 || true
-    fail "checksum mismatch"
-fi
-echo "maven: fetched $n files listed in $lock"
+mvn --batch-mode "-Dmaven.repo.local=$repo" "$@"
+find "$repo" -type f \( -name _remote.repositories -o -name '*.lastUpdated' -o -name resolver-status.properties \) -exec rm -f {} +
 `
 
 func (s *Source) isMaven() bool {
@@ -88,18 +60,18 @@ func (s *Spec) HasMavens() bool {
 	return false
 }
 
-func (g *GeneratorMaven) lockFile() string {
-	if g.LockFile == "" {
-		return defaultMavenLockFile
+func (g *GeneratorMaven) paths() []string {
+	if len(g.Paths) == 0 {
+		return []string{"."}
 	}
-	return g.LockFile
+	return g.Paths
 }
 
-func (g *GeneratorMaven) repositoryURL() string {
-	if g.RepositoryURL == "" {
-		return defaultMavenRepositoryURL
+func (g *GeneratorMaven) goals() []string {
+	if len(g.Goals) == 0 {
+		return []string{defaultMavenGoal}
 	}
-	return g.RepositoryURL
+	return g.Goals
 }
 
 func (g *GeneratorMaven) validate() error {
@@ -108,45 +80,40 @@ func (g *GeneratorMaven) validate() error {
 	}
 
 	var errs []error
-	if g.LockFile != "" && !filepath.IsLocal(g.LockFile) {
-		errs = append(errs, errors.Errorf("lock_file must be a relative path inside the source: %q", g.LockFile))
+	for i, p := range g.Paths {
+		if !filepath.IsLocal(p) {
+			errs = append(errs, errors.Errorf("paths[%d] must be a relative path inside the source: %q", i, p))
+		}
 	}
-	if g.RepositoryURL != "" {
-		if err := validateMavenRepositoryURL(g.RepositoryURL); err != nil {
-			errs = append(errs, errors.Wrap(err, "repository_url"))
+	for i, goal := range g.Goals {
+		if goal == "" || strings.HasPrefix(goal, "-") {
+			errs = append(errs, errors.Errorf("goals[%d] must be a Maven goal, not %q; put options in args", i, goal))
 		}
 	}
 	return goerrors.Join(errs...)
 }
 
-func validateMavenRepositoryURL(s string) error {
-	// The URL is written to a curl config file, so keep it to plain characters.
-	if strings.ContainsAny(s, "\"\\ \t\r\n") {
-		return errors.Errorf("invalid character in %q", s)
-	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return err
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.Errorf("must be an http or https URL: %q", s)
-	}
-	return nil
-}
-
-// withMaven downloads the files listed in the generator's lock file into the
-// Maven repository held by the input state.
-func withMaven(g *SourceGenerator, srcSt, worker llb.State, subPath string, opts ...llb.ConstraintsOpt) func(llb.State) llb.State {
+// withMaven runs the generator's goals in each of its paths, adding what they
+// resolve to the Maven local repository held by the input state.
+func withMaven(g *SourceGenerator, srcSt, worker llb.State, sourceName string, opts ...llb.ConstraintsOpt) func(llb.State) llb.State {
 	return func(in llb.State) llb.State {
 		const workDir = "/work/src"
-		lockFile := filepath.Join(workDir, subPath, g.Subpath, g.Maven.lockFile())
 
-		return worker.Run(
-			llb.Args([]string{"/bin/sh", "-c", mavenFetchScript, mavenFetchArgv0, lockFile, mavenRepoDir, g.Maven.repositoryURL()}),
-			llb.AddMount(workDir, srcSt, llb.Readonly),
-			WithConstraints(opts...),
-			g.Maven._sourceMap.GetLocation(in),
-		).AddMount(mavenRepoDir, in)
+		args := []string{"/bin/sh", "-c", mavenResolveScript, mavenResolveArgv0, mavenRepoDir}
+		args = append(args, g.Maven.Args...)
+		args = append(args, g.Maven.goals()...)
+
+		for _, p := range g.Maven.paths() {
+			in = worker.Run(
+				llb.Args(args),
+				llb.Dir(filepath.Join(workDir, sourceName, g.Subpath, p)),
+				// Not read-only: Maven may write to the project directory. Those changes are dropped.
+				llb.AddMount(workDir, srcSt),
+				WithConstraints(opts...),
+				g.Maven._sourceMap.GetLocation(in),
+			).AddMount(mavenRepoDir, in)
+		}
+		return in
 	}
 }
 
@@ -161,7 +128,7 @@ func (s *Spec) mavenSources() map[string]Source {
 }
 
 // MavenDeps returns an [llb.State] containing a Maven local repository with
-// every file listed in the lock files of the spec's maven generators.
+// what the spec's maven generators resolve. The worker needs mvn and a JDK.
 // If there are no sources with a maven generator, this will return a nil state.
 func (s *Spec) MavenDeps(sOpt SourceOpts, worker llb.State, opts ...llb.ConstraintsOpt) *llb.State {
 	sources := s.mavenSources()
@@ -169,7 +136,7 @@ func (s *Spec) MavenDeps(sOpt SourceOpts, worker llb.State, opts ...llb.Constrai
 		return nil
 	}
 
-	// Use the patched sources in case a patch changes a lock file.
+	// Use the patched sources in case a patch changes a pom.xml.
 	patched := s.getPatchedSources(sOpt, worker, func(name string) bool {
 		_, ok := sources[name]
 		return ok
