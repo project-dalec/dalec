@@ -208,16 +208,16 @@ func testPatchesFromSameSource(ctx context.Context, t *testing.T, targetCfg targ
 	})
 }
 
-// testSourceOutputAppliesGomodEdits verifies that spec preprocessing (gomod
-// replace directives) is applied when producing the deb source package output.
-// The handler previously skipped Preprocess, silently emitting a source package
-// missing the generated gomod patch.
+// testSourceOutputAppliesGomodEdits checks that the Debian source target
+// includes the generated Go patch and that a dependency change between Debian
+// revisions does not prevent them from sharing one upstream archive.
 func testSourceOutputAppliesGomodEdits(ctx context.Context, t *testing.T, targetCfg targetConfig) {
 	if !strings.HasSuffix(targetCfg.Package, "/deb") {
 		t.Skip("source-package preprocessing check only implemented for deb /dsc")
 	}
 	sourceTarget := strings.TrimSuffix(targetCfg.Package, "/deb") + "/dsc"
 
+	strip := 1
 	spec := &dalec.Spec{
 		Name:        "test-dalec-dsc-preprocess",
 		Version:     "0.0.1",
@@ -249,24 +249,68 @@ func testSourceOutputAppliesGomodEdits(ctx context.Context, t *testing.T, target
 					},
 				},
 			},
+			"revision.patch": {Inline: &dalec.SourceInline{File: &dalec.SourceInlineFile{Contents: `--- /dev/null
++++ b/revision
+@@ -0,0 +1 @@
++2
+`}}},
+		},
+		Patches: map[string][]dalec.PatchSpec{
+			"src": {{Source: "revision.patch", Strip: &strip}},
 		},
 		Dependencies: &dalec.PackageDependencies{
 			Build: map[string]dalec.PackageConstraints{
 				targetCfg.GetPackage("golang"): {},
 			},
 		},
+		Build: dalec.ArtifactBuild{
+			Steps: []dalec.BuildStep{{Command: "cd src && go build -o ../testgomodsource"}},
+		},
+		Artifacts: dalec.Artifacts{
+			Binaries: map[string]dalec.ArtifactConfig{"testgomodsource": {}},
+		},
 	}
 
 	testEnv.RunTest(ctx, t, func(ctx context.Context, gwc gwclient.Client) {
+		original := *spec
+		src := spec.Sources["src"]
+		src.Generate = []*dalec.SourceGenerator{{Gomod: &dalec.GeneratorGomod{}}}
+		original.Sources = map[string]dalec.Source{"src": src}
+		original.Patches = nil
+		spec.Revision = "2"
+		first := solveT(ctx, t, gwc, newSolveRequest(withSpec(ctx, t, &original), withBuildTarget(sourceTarget)))
 		res := solveT(ctx, t, gwc, newSolveRequest(withSpec(ctx, t, spec), withBuildTarget(sourceTarget)))
+		origName := spec.Name + "_" + spec.Version + ".orig.tar.gz"
+		assert.Assert(t, bytes.Equal(readFile(ctx, t, origName, first), readFile(ctx, t, origName, res)),
+			"the same upstream version must use the same orig archive after a dependency update")
 
-		// Pull dalec-changes.patch out of the source package and confirm the
-		// gomod replace directive made it in (i.e. Preprocess ran).
-		st := llb.Image("alpine:latest").
-			Run(dalec.ShArgs("apk add --no-cache tar xz")).Root().
+		worker := solveT(ctx, t, gwc, newSolveRequest(withBuildTarget(targetCfg.Worker), withSpec(ctx, t, nil)))
+		st := resultToState(t, worker).
+			Run(dalec.ShArgs("apt-get update && apt-get install -y --no-install-recommends "+targetCfg.GetPackage("golang"))).Root().
+			Network(llb.NetModeNone).
 			Run(
-				dalec.ShArgs(`set -e; mkdir -p /out /x; for f in /src/*.debian.tar.xz; do tar -xJf "$f" -C /x; done; cp /x/debian/patches/dalec-changes.patch /out/patch`),
-				llb.AddMount("/src", resultToState(t, res), llb.Readonly),
+				// Rebuild both revisions from a single orig tarball with no network.
+				dalec.ShArgs(`set -eu
+for revision in 1 2; do
+    mkdir -p "/work/$revision"
+    cd "/work/$revision"
+    cp /first/*.orig.tar.gz .
+    if [ "$revision" = 1 ]; then
+        cp /first/*.dsc /first/*.debian.tar.xz .
+    else
+        cp /second/*.dsc /second/*.debian.tar.xz .
+    fi
+    dpkg-source -x ./*.dsc source
+    cd source
+    GOPROXY=off dpkg-buildpackage -b -uc -us
+    go version -m testgomodsource > "/out/deps-$revision"
+done
+test "$(cat src/revision)" = 2
+test -f revision.patch
+cp debian/patches/dalec-changes.patch /out/patch
+`),
+				llb.AddMount("/first", resultToState(t, first), llb.Readonly),
+				llb.AddMount("/second", resultToState(t, res), llb.Readonly),
 			).AddMount("/out", llb.Scratch())
 
 		def, err := st.Marshal(ctx)
@@ -277,6 +321,9 @@ func testSourceOutputAppliesGomodEdits(ctx context.Context, t *testing.T, target
 		patch := string(readFile(ctx, t, "patch", out))
 		assert.Check(t, strings.Contains(patch, "replace github.com/cpuguy83/tar2go"),
 			"source package patch must contain the gomod replace directive (Preprocess must run for source packages), got:\n%s", patch)
+		const module = "github.com/cpuguy83/tar2go"
+		assert.Check(t, strings.Contains(string(readFile(ctx, t, "deps-1", out)), "dep\t"+module+"\tv0.3.1"))
+		assert.Check(t, strings.Contains(string(readFile(ctx, t, "deps-2", out)), "=>\t"+module+"\tv0.3.0"))
 	})
 }
 
@@ -425,7 +472,9 @@ tar -xzf src.tar.gz -C /out
 				_, err := fs.Stat(pkgFS, name)
 				assert.NilError(t, err, "expected source-package artifact %q", name)
 			}
-			extract = fmt.Sprintf("set -eu; dpkg-source -x %q /out/source", path.Join("/pkg", descriptors[0]))
+			extract = fmt.Sprintf(`set -eu
+dpkg-source -x %q /out/source
+tar -xzf /out/source/debian/dalec/revision-sources.tar.gz -C /out/source`, path.Join("/pkg", descriptors[0]))
 			gomodsRoot, sourceRoot = "source/xxxdalecGomodsInternal", "source/src"
 		}
 
