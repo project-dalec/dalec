@@ -56,6 +56,30 @@ No default value should be included for these build args. These args are opt-in.
 
 `DALEC_DISABLE_PROXY_CONFIG=1` can be passed as a frontend build arg to disable DALEC-managed proxy configuration for tools that need explicit proxy or CA setup. It does not need to be listed under `args`, and it does not disable BuildKit proxy networking itself.
 
+### Escaping literal values
+
+In fields that support build args, Dalec processes quotes and backslashes
+even when the value contains no argument references. For example, to match
+`what's new` in a test, escape the apostrophe so it doesn't start a quoted
+string.
+
+These examples show what to write under `stdout` in a [test step](testing.md#capture-stdio-streams)
+and what Dalec compares against after expanding build args. Assume `VERSION` is `1.2.3`.
+
+| YAML under `stdout` | Value after expansion |
+| --- | --- |
+| `equals: what\'s new` | `what's new` |
+| `equals: C:\\tmp\\logs` | `C:\tmp\logs` |
+| `matches: ['\\d+$']` | `\d+$` |
+| `equals: '${VERSION}'` | `1.2.3` |
+| `equals: \${VERSION}` | `${VERSION}` |
+| `equals: "'${VERSION}'"` | `${VERSION}` |
+| `equals: \${VERSION} isn\'t set` | `${VERSION} isn't set` |
+
+YAML removes the outer quotes before Dalec expands build args. To keep
+`${VERSION}` literal, escape the dollar sign or use an inner pair of single
+quotes that survives YAML parsing.
+
 ### Frontend build args
 
 The following build args configure the Dalec frontend itself rather than the spec.
