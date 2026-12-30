@@ -417,6 +417,26 @@ EOF
 			doBuildTest(t, "dir", newBuildSpec("foo", dirSrc("foo")))
 		})
 	})
+
+	t.Run("substitute build args", func(t *testing.T) {
+		t.Parallel()
+		spec := newBuildSpec("", func() dalec.Source {
+			return dalec.Source{Inline: &dalec.SourceInline{File: &dalec.SourceInlineFile{Contents: `
+FROM scratch
+ARG MESSAGE
+COPY <<EOF /hello
+${MESSAGE}
+EOF
+`}}}
+		})
+		spec.Args = map[string]string{"VERSION": "1.2.3"}
+		spec.Sources["test"].Build.Args = map[string]string{"MESSAGE": `version "${VERSION}"`}
+
+		testEnv.RunTest(baseCtx, t, func(ctx context.Context, gwc gwclient.Client) {
+			res := solveT(ctx, t, gwc, newSolveRequest(withBuildTarget("debug/sources"), withSpec(ctx, t, spec)))
+			checkFile(ctx, t, "test/hello", res, []byte("version \"1.2.3\"\n"))
+		})
+	})
 }
 
 func TestSourceHTTP(t *testing.T) {

@@ -1051,6 +1051,11 @@ x-vars:
   build-src: &build-src
     build:
       dockerfile_path: /foo/bar/${SOME_ARG}
+      args:
+        VERSION: ${SOME_ARG}
+        MESSAGE: 'say "hi"'
+        QUOTED: 'say "${SOME_ARG}"'
+        ESCAPED: '\${SOME_ARG}'
       source: *http-src
 
 sources:
@@ -1151,6 +1156,12 @@ targets:
 		assert.Check(t, cmp.Equal(spec.Sources["context"].Context.Name, "test"))
 		assert.Check(t, cmp.Equal(spec.Sources["build"].Build.DockerfilePath, "/foo/bar/test"))
 		assert.Check(t, cmp.Equal(spec.Sources["build"].Build.Source.HTTP.URL, "https://test"))
+		assert.DeepEqual(t, spec.Sources["build"].Build.Args, map[string]string{
+			"VERSION": "test",
+			"MESSAGE": `say "hi"`,
+			"QUOTED":  `say "test"`,
+			"ESCAPED": `\${SOME_ARG}`,
+		})
 
 		assert.Check(t, cmp.Equal(spec.Build.Env["TEST_TOP"], "test"))
 		assert.Check(t, cmp.Equal(spec.Build.Steps[0].Env["TEST"], "test"))
