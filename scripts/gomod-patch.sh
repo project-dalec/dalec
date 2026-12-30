@@ -13,7 +13,7 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 # Environment variables expected:
-# - PATCH_PATH: Output path for the patch file
+# - PATCH_PATH: Output path for the patch file, if a patch is needed
 # - EDIT_ARGS: Newline-separated list of -replace= arguments for go mod edit
 # - GIT_CONFIG_SCRIPT: Optional git configuration script
 # - GOPRIVATE: Optional GOPRIVATE setting
@@ -21,15 +21,17 @@ fi
 # - GOSUM_FILENAME: Filename for go.sum (default: go.sum)
 # - MODULE_PATHS: Colon-separated list of module paths to process
 
-: "${PATCH_PATH:?PATCH_PATH is required}"
+: "${PATCH_PATH:=}"
 : "${EDIT_ARGS:?EDIT_ARGS is required}"
 : "${GOMOD_FILENAME:=go.mod}"
 : "${GOSUM_FILENAME:=go.sum}"
 : "${MODULE_PATHS:=.}"
 
 export GOMODCACHE="${TMP_GOMODCACHE}"
-: > "$PATCH_PATH"
-echo "Generating gomod patch with edit args:"
+if [ -n "$PATCH_PATH" ]; then
+  : > "$PATCH_PATH"
+fi
+echo "Applying gomod edit args:"
 printf '%s\n' "$EDIT_ARGS"
 echo ''
 
@@ -121,6 +123,10 @@ EOF
 
     cd - > /dev/null
 
+    if [ -z "$PATCH_PATH" ]; then
+      continue
+    fi
+
     if [ ! -f "$gosum_path" ]; then
       touch "$gosum_path"
     fi
@@ -156,6 +162,10 @@ EOF
     fi
   fi
 done
+
+if [ -z "$PATCH_PATH" ]; then
+  exit 0
+fi
 
 echo 'Gomod patch generation complete'
 if [ -s "$PATCH_PATH" ]; then

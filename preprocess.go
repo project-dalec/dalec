@@ -22,6 +22,8 @@ const (
 	gomodFilename          = "go.mod"
 	gosumFilename          = "go.sum"
 	defaultGitUsername     = "git"
+	gomodWorkDir           = "/work/src"
+	gomodPatchOutputDir    = "/tmp/patch-work"
 )
 
 // Preprocess performs preprocessing on the spec after loading.
@@ -31,10 +33,108 @@ const (
 // Preprocessing generates LLB states for patches and registers them as context sources
 // that can be retrieved later when sources are fetched.
 func (s *Spec) Preprocess(sOpt SourceOpts, worker llb.State, opts ...llb.ConstraintsOpt) error {
+	for name, source := range SortedMapIter(s.Sources) {
+		if err := preprocessGomodMounts(&source, sOpt, worker, opts); err != nil {
+			return errors.Wrapf(err, "preprocess mounts for source %q", name)
+		}
+	}
+
 	if err := s.preprocessGomodEdits(sOpt, worker, opts...); err != nil {
 		return errors.Wrap(err, "failed to preprocess gomod edits")
 	}
 
+	return nil
+}
+
+// Visit nested sources before preparing their parent mount so the parent sees
+// the edited contents of any mounts used to generate that source.
+func preprocessGomodMounts(source *Source, sOpt SourceOpts, worker llb.State, opts []llb.ConstraintsOpt) error {
+	if source.Build != nil {
+		return preprocessGomodMounts(&source.Build.Source, sOpt, worker, opts)
+	}
+	if source.DockerImage == nil || source.DockerImage.Cmd == nil {
+		return nil
+	}
+
+	cmd := source.DockerImage.Cmd
+	if err := preprocessGomodMountList(cmd.Mounts, sOpt, worker, opts); err != nil {
+		return err
+	}
+	for _, step := range cmd.Steps {
+		if err := preprocessGomodMountList(step.Mounts, sOpt, worker, opts); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func preprocessGomodMountList(mounts []SourceMount, sOpt SourceOpts, worker llb.State, opts []llb.ConstraintsOpt) error {
+	for i := range mounts {
+		mount := &mounts[i]
+		if err := preprocessGomodMounts(&mount.Spec, sOpt, worker, opts); err != nil {
+			return errors.Wrapf(err, "mount %q", mount.Dest)
+		}
+		if err := mount.preprocessGomodEdits(sOpt, worker, opts); err != nil {
+			return errors.Wrapf(err, "apply gomod edits to mount %q", mount.Dest)
+		}
+	}
+
+	return nil
+}
+
+func (m *SourceMount) preprocessGomodEdits(sOpt SourceOpts, worker llb.State, opts []llb.ConstraintsOpt) error {
+	if m.preparedGomod != nil {
+		return nil
+	}
+
+	var prepared *llb.State
+	var credHelper llb.RunOption
+	for _, gen := range m.Spec.Generate {
+		if gen == nil {
+			continue
+		}
+		editArgs, err := gomodEditArgs(gen.Gomod)
+		if err != nil {
+			return err
+		}
+		if editArgs == "" {
+			continue
+		}
+
+		if prepared == nil {
+			if !m.Spec.IsDir() {
+				return errors.New("gomod edits require a directory source")
+			}
+			if sOpt.GitCredHelperOpt != nil {
+				credHelper, err = sOpt.GitCredHelperOpt()
+				if err != nil {
+					return errors.Wrap(err, "get git credential helper")
+				}
+			}
+			// Materialize the selected path and filters as the root of the
+			// checkout. Module paths are relative to this root.
+			state := m.Spec.ToState("", sOpt, withConstraints(opts), ProgressGroup("Prepare gomod mount: "+m.Dest))
+			prepared = &state
+		}
+
+		run, err := runGomodEdits(gomodGeneratorOpts{
+			sourceName:  m.Dest,
+			gen:         gen,
+			sourceState: *prepared,
+			worker:      worker,
+			credHelper:  credHelper,
+			extraEnvs:   sOpt.ExtraEnvs,
+			constraints: opts,
+		}, editArgs, false)
+		if err != nil {
+			return err
+		}
+		state := run.GetMount(gomodWorkDir)
+		prepared = &state
+	}
+
+	m.preparedGomod = prepared
 	return nil
 }
 
@@ -162,12 +262,7 @@ func gomodEditArgs(g *GeneratorGomod) (string, error) {
 
 // buildGomodPatchEnv generates environment variables for the gomod patch script
 func buildGomodPatchEnv(editArgs string, paths []string, gen *SourceGenerator, sourceName string, patchOutputDir string, origWorkDir string) (map[string]string, error) {
-	const (
-		workDir = "/work/src"
-	)
-
-	patchPath := filepath.Join(patchOutputDir, gomodPatchFilename)
-	joinedWorkDir := filepath.Join(workDir, sourceName, gen.Subpath)
+	joinedWorkDir := filepath.Join(gomodWorkDir, sourceName, gen.Subpath)
 
 	// Build git config section
 	gitConfig := &strings.Builder{}
@@ -232,13 +327,15 @@ func buildGomodPatchEnv(editArgs string, paths []string, gen *SourceGenerator, s
 	}
 
 	env := map[string]string{
-		"PATCH_PATH":     patchPath,
 		"EDIT_ARGS":      editArgs,
 		"GOMOD_FILENAME": gomodFilename,
 		"GOSUM_FILENAME": gosumFilename,
 		"MODULE_PATHS":   strings.Join(modulePaths, ":"),
 	}
 
+	if patchOutputDir != "" {
+		env["PATCH_PATH"] = filepath.Join(patchOutputDir, gomodPatchFilename)
+	}
 	if gitConfig.Len() > 0 {
 		env["GIT_CONFIG_SCRIPT"] = gitConfig.String()
 	}
@@ -253,40 +350,50 @@ func buildGomodPatchEnv(editArgs string, paths []string, gen *SourceGenerator, s
 // in a gomod generator by running go mod edit + tidy and capturing the diff.
 // Returns the LLB state containing the patch file, or nil if no changes are needed.
 func (s *Spec) generateGomodPatchStateForSource(gomodOpts gomodGeneratorOpts) (*llb.State, error) {
-	sourceName := gomodOpts.sourceName
-	gen := gomodOpts.gen
-	opts := gomodOpts.constraints
-
-	editArgs, err := gomodEditArgs(gen.Gomod)
-	if err != nil {
+	editArgs, err := gomodEditArgs(gomodOpts.gen.Gomod)
+	if err != nil || editArgs == "" {
 		return nil, err
 	}
 
-	if editArgs == "" {
-		return nil, nil
+	run, err := runGomodEdits(gomodOpts, editArgs, true)
+	if err != nil {
+		return nil, err
 	}
+	patchMount := run.GetMount(gomodPatchOutputDir)
+	patchSt := llb.Scratch().File(
+		llb.Copy(patchMount, "/"+gomodPatchFilename, "/patch"),
+		WithConstraints(gomodOpts.constraints...),
+		ProgressGroup("Prepare gomod patch for source: "+gomodOpts.sourceName),
+	)
+	return &patchSt, nil
+}
 
+func runGomodEdits(gomodOpts gomodGeneratorOpts, editArgs string, emitPatch bool) (llb.ExecState, error) {
+	gen := gomodOpts.gen
+	opts := gomodOpts.constraints
 	paths := gen.Gomod.Paths
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}
 
 	const (
-		workDir     = "/work/src"
 		origWorkDir = "/work/src-orig" // Read-only mount of original state for diffing
 		proxyPath   = "/go/pkg/mod"    // Standard Go module cache path
 	)
 
-	// Create a temporary directory for patch generation
-	patchOutputDir := "/tmp/patch-work"
-
-	// Generate environment variables for the script
-	envVars, err := buildGomodPatchEnv(editArgs, paths, gen, sourceName, patchOutputDir, origWorkDir)
+	// Named sources occupy a subdirectory of the work mount. Source mounts
+	// occupy the work directory itself and use the edited tree directly.
+	var sourceDir, patchDir string
+	if emitPatch {
+		sourceDir = gomodOpts.sourceName
+		patchDir = gomodPatchOutputDir
+	}
+	envVars, err := buildGomodPatchEnv(editArgs, paths, gen, sourceDir, patchDir, origWorkDir)
 	if err != nil {
-		return nil, err
+		return llb.ExecState{}, err
 	}
 
-	opts = append(opts, ProgressGroup("Generate gomod patch for source: "+sourceName))
+	opts = append(opts, ProgressGroup("Apply gomod edits for source: "+gomodOpts.sourceName))
 
 	// Create a state with the script file
 	scriptState := llb.Scratch().File(
@@ -294,20 +401,20 @@ func (s *Spec) generateGomodPatchStateForSource(gomodOpts gomodGeneratorOpts) (*
 		WithConstraints(opts...),
 	)
 
-	// Create a scratch state to capture the patch output
-	patchOutput := llb.Scratch()
-
 	runOpts := []llb.RunOption{
 		llb.Args([]string{"/gomod-patch.sh"}),
 		llb.AddMount("/gomod-patch.sh", scriptState, llb.SourcePath("/gomod-patch.sh")),
-		llb.AddMount(workDir, gomodOpts.sourceState),
+		llb.AddMount(gomodWorkDir, gomodOpts.sourceState),
 		llb.AddMount(origWorkDir, gomodOpts.sourceState, llb.Readonly), // Read-only mount for diffing
 		llb.AddMount(proxyPath, llb.Scratch(), llb.AsPersistentCacheDir(GomodCacheKey, llb.CacheMountShared)),
-		llb.AddMount(patchOutputDir, patchOutput), // Mount scratch state to capture patch file
 		llb.AddEnv("GOPATH", "/go"),
 		llb.AddEnv("TMP_GOMODCACHE", proxyPath),
 		llb.AddEnv("GIT_SSH_COMMAND", "ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"),
 		WithConstraints(opts...),
+	}
+
+	if emitPatch {
+		runOpts = append(runOpts, llb.AddMount(gomodPatchOutputDir, llb.Scratch()))
 	}
 
 	if gomodProxy := gomodOpts.gomodProxy(); gomodProxy != "" {
@@ -326,16 +433,5 @@ func (s *Spec) generateGomodPatchStateForSource(gomodOpts gomodGeneratorOpts) (*
 		runOpts = append(runOpts, secretOpt)
 	}
 
-	// Generate the LLB state that captures the patch output mount
-	// The AddMount call returns the state of the patchOutput scratch.
-	// Since we mounted at patchOutputDir and wrote to patchPath,
-	// the file in the mount will be at gomodPatchFilename (path relative to mount point)
-	patchMount := gomodOpts.worker.Run(runOpts...).AddMount(patchOutputDir, patchOutput)
-
-	// Create a scratch state with the patch file at a generic location
-	// The sourceFilters will handle renaming it to the final source name
-	patchSt := llb.Scratch().
-		File(llb.Copy(patchMount, "/"+gomodPatchFilename, "/patch"), WithConstraints(opts...))
-
-	return &patchSt, nil
+	return gomodOpts.worker.Run(runOpts...), nil
 }

@@ -693,6 +693,87 @@ const _ = require('lodash');
 console.log('Lodash chunk:', _.chunk([1,2,3,4], 2));
 `
 
+func TestSourceMountGomodEdits(t *testing.T) {
+	t.Parallel()
+
+	for _, scope := range []string{"command", "step", "build context"} {
+		t.Run(scope, func(t *testing.T) {
+			t.Parallel()
+
+			runTest(t, func(ctx context.Context, gwc gwclient.Client) {
+				const contextName = "mounted-checkout"
+				checkout := llb.Scratch().
+					File(llb.Mkdir("/project/modules/app", 0755, llb.WithParents(true))).
+					File(llb.Mkdir("/project/modules/dep", 0755)).
+					File(llb.Mkfile("/project/modules/app/go.mod", 0644, []byte("module example.com/app\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"))).
+					File(llb.Mkfile("/project/modules/app/main.go", 0644, []byte("package main\nimport _ \"example.com/dep\"\nfunc main() {}\n"))).
+					File(llb.Mkfile("/project/modules/dep/go.mod", 0644, []byte("module example.com/dep\n\ngo 1.22\n"))).
+					File(llb.Mkfile("/project/modules/dep/dep.go", 0644, []byte("package dep\n"))).
+					File(llb.Mkfile("/project/ignored", 0644, nil)).
+					File(llb.Mkfile("/outside", 0644, nil))
+
+				mount := dalec.SourceMount{
+					Dest: "/src",
+					Spec: dalec.Source{
+						Path:     "project",
+						Excludes: []string{"ignored"},
+						Context:  &dalec.SourceContext{Name: contextName},
+						Generate: []*dalec.SourceGenerator{{
+							Subpath: "modules",
+							Gomod: &dalec.GeneratorGomod{
+								Paths: []string{"app"},
+								Edits: &dalec.GomodEdits{Replace: []dalec.GomodReplace{{
+									Original: "example.com/dep",
+									Update:   "../dep",
+								}}},
+							},
+						}},
+					},
+				}
+				step := &dalec.BuildStep{
+					Command: `set -e
+test ! -e /src/outside
+mkdir -p /output
+cp /src/modules/app/go.mod /output/go.mod
+cp /src/modules/dep/dep.go /output/dep.go
+if test -e /src/ignored; then cp /src/ignored /output/ignored; fi`,
+				}
+				cmd := &dalec.Command{Steps: []*dalec.BuildStep{step}}
+				if scope == "step" {
+					step.Mounts = []dalec.SourceMount{mount}
+				} else {
+					cmd.Mounts = []dalec.SourceMount{mount}
+				}
+				source := dalec.Source{Path: "/output", DockerImage: &dalec.SourceDockerImage{
+					Ref: "busybox:latest",
+					Cmd: cmd,
+				}}
+				if scope == "build context" {
+					step.Command += "\nprintf 'FROM scratch\\nCOPY . /\\n' > /output/Dockerfile"
+					source = dalec.Source{Build: &dalec.SourceBuild{Source: source}}
+				}
+				spec := &dalec.Spec{
+					Name:    "mounted-gomod",
+					Sources: map[string]dalec.Source{"result": source},
+				}
+
+				res := solveT(ctx, t, gwc, newSolveRequest(
+					withBuildTarget("debug/patched-sources"),
+					withBuildContext(ctx, t, contextName, checkout),
+					withSpec(ctx, t, spec),
+				))
+				mod := readFile(ctx, t, "result/go.mod", res)
+				assert.Check(t, strings.Contains(string(mod), "replace example.com/dep => ../dep"), "mounted go.mod:\n%s", mod)
+				checkFile(ctx, t, "result/dep.go", res, []byte("package dep\n"))
+				ref, err := res.SingleRef()
+				assert.NilError(t, err)
+				_, err = ref.StatFile(ctx, gwclient.StatRequest{Path: "result/ignored"})
+				assert.ErrorContains(t, err, "no such file or directory")
+			})
+		})
+	}
+}
+
 func TestSourceWithGomod(t *testing.T) {
 	t.Parallel()
 
