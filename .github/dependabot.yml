@@ -52,3 +52,10 @@ updates:
     directory: /website
     schedule:
       interval: daily
+
+  - package-ecosystem: docker
+    cooldown:
+      default-days: 7
+    directory: /.github/actions/setup-qemu
+    schedule:
+      interval: weekly
