@@ -2,15 +2,17 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"log/slog"
-	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -70,210 +72,155 @@ func (c *consoleFormatter) FormatResults(results iter.Seq[*TestResult], out io.W
 type errorAnnotationFormatter struct{}
 
 func (c *errorAnnotationFormatter) FormatResults(results iter.Seq[*TestResult], out io.Writer) error {
-	var rdrs []io.Reader
-	for tr := range results {
-		if (!tr.failed && !tr.timeout) || tr.name == "" {
-			continue
-		}
-
-		rdrs = append(rdrs, asErrorAnnotations(tr))
-	}
-
-	_, err := io.Copy(out, io.MultiReader(rdrs...))
-	if err != nil {
+	if err := writeErrorAnnotations(results, out); err != nil {
 		return fmt.Errorf("failed to write error annotations: %w", err)
 	}
 	return nil
 }
 
-func asErrorAnnotations(tr *TestResult) io.Reader {
-	return &errorAnnotationReader{
-		tr: tr,
-	}
-}
+func writeErrorAnnotations(results iter.Seq[*TestResult], out io.Writer) error {
+	w := bufio.NewWriter(out)
+	r := bufio.NewReader(nil)
 
-type errorAnnotationReader struct {
-	tr  *TestResult
-	rdr io.Reader
-}
-
-func (a *errorAnnotationReader) Read(p []byte) (n int, err error) {
-	if a.rdr == nil {
-		// First get the last file and line number from the output
-		file, line, err := getLastFileLine(a.tr.Reader())
-		if err != nil {
-			return -1, err
+	for tr := range results {
+		if (!tr.failed && !tr.timeout) || tr.name == "" {
+			continue
 		}
 
-		// Create the header
-		var hdr io.Reader
-		if file == "" && line == 0 {
-			hdr = strings.NewReader("::error::")
-		} else {
-			hdr = strings.NewReader(fmt.Sprintf("::error file=%s,line=%d::", file, line))
-		}
-		footer := strings.NewReader("\n")
-
-		// Setup the underlying reader
-		rdr := bufio.NewReader(filterBuildLogs(a.tr.Reader()))
-		a.rdr = io.MultiReader(hdr, &urlEncodeNewlineReader{rdr}, footer)
-	}
-
-	return a.rdr.Read(p)
-}
-
-type nullReader struct{}
-
-func (n *nullReader) Read(p []byte) (int, error) {
-	return 0, io.EOF
-}
-
-func newSectionReader(rdr io.ReaderAt) *io.SectionReader {
-	if sr, ok := rdr.(*io.SectionReader); ok {
-		return io.NewSectionReader(sr, 0, sr.Size())
-	}
-	return io.NewSectionReader(rdr, 0, math.MaxInt64)
-}
-
-func filterBuildLogs(rdr io.ReaderAt) io.Reader {
-	var out io.Reader = &nullReader{}
-
-	// Create a temporary reader to scan through the content
-	scanner := bufio.NewScanner(newSectionReader(rdr))
-
-	var (
-		pos     int64
-		isPanic bool
-	)
-	for scanner.Scan() {
-		line := scanner.Text()
-		lineLength := int64(len(line)) + 1 // +1 for the newline character
-		pos += lineLength
-
-		file, _, ok := getTestOutputLoc(line)
-		if !ok && !isPanic {
-			if !strings.HasPrefix(line, "panic:") {
-				continue
+		for _, span := range tr.errors {
+			r.Reset(span.reader(tr.output))
+			if err := writeMarkedError(w, r); err != nil {
+				return err
 			}
-			isPanic = true
 		}
 
-		if !isPanic && !strings.HasSuffix(file, "_test.go") {
-			continue
+		if err := writeDiagnostics(w, r, tr); err != nil {
+			return err
 		}
-
-		out = io.MultiReader(out, io.NewSectionReader(rdr, pos-lineLength, lineLength))
 	}
 
-	return out
+	return w.Flush()
 }
 
-// urlEncodeNewlineReader is a reader that replaces newlines with %0A
-// (the url encoded version of a newline) in the output.
-// This is used to format the output for GitHub Actions annotations.
-// This is a workaround for the fact that GitHub Actions does not support
-// newlines in annotations, so we need to encode them.
-type urlEncodeNewlineReader struct {
-	rdr *bufio.Reader
+var (
+	// GitHub Actions escapes command data and properties differently.
+	annotationMessage = sync.OnceValue(func() *strings.Replacer {
+		return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+	})
+
+	annotationProperty = sync.OnceValue(func() *strings.Replacer {
+		return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
+	})
+
+	// Match the call-site prefix printed by testing, including full paths.
+	testOutputLocation = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^ {4,}((?:[a-zA-Z]:[\\/])?[^:\r\n]+):([0-9]+): `)
+	})
+)
+
+func writeMarkedError(w *bufio.Writer, r *bufio.Reader) error {
+	// Read just the first line (or buffer-sized fragment) for the call site.
+	// Reading from the whole span also handles a prefix split across events.
+	chunk, readErr := r.ReadSlice('\n')
+	file, line := getTestOutputLoc(chunk)
+	if file == "" {
+		if _, err := w.WriteString("::error::"); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(w, "::error file=%s,line=%d::", annotationProperty().Replace(file), line); err != nil {
+			return err
+		}
+	}
+
+	for {
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, bufio.ErrBufferFull) {
+			return readErr
+		}
+
+		if _, err := annotationMessage().WriteString(w, string(chunk)); err != nil {
+			return err
+		}
+
+		if errors.Is(readErr, io.EOF) {
+			return w.WriteByte('\n')
+		}
+
+		chunk, readErr = r.ReadSlice('\n')
+	}
 }
 
-func (r *urlEncodeNewlineReader) Read(p []byte) (n int, err error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
+// writeDiagnostics adds an unlocated annotation for panic traces, and for
+// tests without marked errors also includes useful ordinary test log lines.
+func writeDiagnostics(w *bufio.Writer, r *bufio.Reader, tr *TestResult) error {
+	var started, panicTrace bool
+	for _, span := range tr.logs {
+		r.Reset(span.reader(tr.output))
 
-	peekSize := len(p)
-	if peekSize > r.rdr.Size() {
-		peekSize = r.rdr.Size()
-	}
+		var keep, continuedLine bool
+		for {
+			chunk, readErr := r.ReadSlice('\n')
+			if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, bufio.ErrBufferFull) {
+				return readErr
+			}
 
-	peeked, err := r.rdr.Peek(peekSize)
-	if err != nil {
-		if !errors.Is(err, io.EOF) {
-			return 0, fmt.Errorf("failed to peek: %w", err)
+			if !continuedLine {
+				panicTrace = panicTrace || bytes.HasPrefix(chunk, []byte("panic:"))
+				keep = panicTrace
+				if !keep && len(tr.errors) == 0 {
+					file, _ := getTestOutputLoc(chunk)
+					keep = strings.HasSuffix(file, "_test.go")
+				}
+			}
+
+			if keep && len(chunk) != 0 {
+				if !started {
+					if _, err := w.WriteString("::error::"); err != nil {
+						return err
+					}
+					started = true
+				}
+				if _, err := annotationMessage().WriteString(w, string(chunk)); err != nil {
+					return err
+				}
+			}
+
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+
+			continuedLine = errors.Is(readErr, bufio.ErrBufferFull)
 		}
-		if len(peeked) == 0 {
-			return 0, io.EOF
+	}
+
+	if !started {
+		if len(tr.errors) != 0 {
+			return nil
+		}
+		if _, err := w.WriteString("::error::"); err != nil {
+			return err
+		}
+		if _, err := annotationMessage().WriteString(w, tr.name); err != nil {
+			return err
 		}
 	}
 
-	// Pre-allocate output with the best-case size (same as peeked length)
-	output := make([]byte, 0, len(peeked))
-	consumed := 0 // Track the number of bytes consumed from peeked
-
-	for i := range peeked {
-		if peeked[i] == '\n' {
-			output = append(output, '%', '0', 'A')
-		} else {
-			output = append(output, peeked[i])
-		}
-
-		consumed++
-		if len(output) >= len(p) {
-			break
-		}
-	}
-
-	// Consume the bytes we processed from the underlying reader
-	_, err = r.rdr.Discard(consumed)
-	if err != nil {
-		return 0, err
-	}
-
-	return copy(p, output), nil
+	return w.WriteByte('\n')
 }
 
-func getLastFileLine(rdr io.Reader) (file string, line int, retErr error) {
-	scanner := bufio.NewScanner(rdr)
-
-	defer func() {
-		if retErr == nil {
-			return
-		}
-		slog.Error("failed to get last file and line", "error", retErr, "scanner data", scanner.Text())
-	}()
-
-	for scanner.Scan() {
-		txt := scanner.Text()
-		f, l, ok := getTestOutputLoc(txt)
-		if !ok {
-			continue
-		}
-
-		if !strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-
-		file = f
-
-		ll, err := strconv.Atoi(l)
-		if err != nil {
-			slog.Error("failed to parse line number", "line", l, "err", err)
-			continue
-		}
-		line = ll
-	}
-	return file, line, scanner.Err()
-}
-
-func getTestOutputLoc(s string) (file string, line string, match bool) {
-	file, extra, ok := strings.Cut(s, ":")
-	if !ok {
-		return "", "", false
+func getTestOutputLoc(s []byte) (file string, line int) {
+	match := testOutputLocation().FindSubmatch(s)
+	if match == nil {
+		return "", 0
 	}
 
-	if !strings.HasPrefix(file, "    ") {
-		// There should be whitespace before the file name
-		return "", "", false
+	file = strings.TrimSpace(string(match[1]))
+	line, err := strconv.Atoi(string(match[2]))
+	if err != nil || line <= 0 || file == "" || file == "???" {
+		return "", 0
 	}
 
-	file = strings.TrimSpace(file)
-
-	line, _, ok = strings.Cut(extra, ":")
-	if !ok {
-		return "", "", false
-	}
-	return file, line, true
+	return file, line
 }
 
 func getSummaryFile() io.WriteCloser {
