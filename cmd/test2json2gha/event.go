@@ -23,12 +23,13 @@ const (
 // TestEvent is the go test2json event data structure we receive from `go test`
 // This is defined in https://pkg.go.dev/cmd/test2json#hdr-Output_Format
 type TestEvent struct {
-	Time    time.Time
-	Action  string
-	Package string
-	Test    string
-	Elapsed float64 // seconds
-	Output  string
+	Time       time.Time
+	Action     string
+	Package    string
+	Test       string
+	Elapsed    float64 // seconds
+	Output     string
+	OutputType string
 }
 
 type EventHandler interface {
@@ -109,10 +110,7 @@ func (h *resultsHandler) HandleEvent(te *TestEvent) error {
 	tr.elapsed = te.Elapsed
 
 	if te.Output != "" {
-		_, err := tr.output.WriteString(te.Output)
-		if err != nil {
-			return errors.Wrap(err, "error collecting test event output")
-		}
+		return tr.collectOutput(te)
 	}
 
 	return nil
@@ -200,6 +198,10 @@ type TestResult struct {
 	elapsed float64
 	pass    bool
 	timeout bool // true if the test was not completed within the timeout period
+
+	outputSize int64
+	errors     []outputSpan // one per marked error, including its continuations
+	logs       []outputSpan // ordinary output, excluding frames and marked errors
 }
 
 // [Close] closes the underlying output file and invalidates any readers
@@ -216,6 +218,61 @@ func (r *TestResult) Close() {
 // after will be invalid after that and should return an [io.EOF] error on read.
 func (r *TestResult) Reader() *io.SectionReader {
 	return io.NewSectionReader(r.output, 0, math.MaxInt64)
+}
+
+func (r *TestResult) collectOutput(te *TestEvent) error {
+	start := r.outputSize
+	n, err := r.output.WriteString(te.Output)
+	r.outputSize += int64(n)
+	if err != nil {
+		return errors.Wrap(err, "error collecting test event output")
+	}
+
+	var outputType string
+	if te.Action == "output" {
+		outputType = te.OutputType
+	}
+
+	span := outputSpan{start: start, end: r.outputSize}
+	switch outputType {
+	case "error":
+		r.errors = append(r.errors, span)
+	case "error-continue":
+		// Go emits continuations immediately after the start of the error.
+		// Ignore orphaned continuations rather than treating them as errors.
+		extendOutputSpan(r.errors, span)
+	case "frame":
+		// Framing is kept in the raw log only.
+	default:
+		if !extendOutputSpan(r.logs, span) {
+			r.logs = append(r.logs, span)
+		}
+	}
+
+	return nil
+}
+
+// outputSpan points into a test's raw output file without retaining its text.
+type outputSpan struct {
+	start, end int64
+}
+
+func (s outputSpan) reader(r io.ReaderAt) *io.SectionReader {
+	return io.NewSectionReader(r, s.start, s.end-s.start)
+}
+
+func extendOutputSpan(spans []outputSpan, next outputSpan) bool {
+	if len(spans) == 0 {
+		return false
+	}
+
+	last := &spans[len(spans)-1]
+	if last.end != next.start {
+		return false
+	}
+
+	last.end = next.end
+	return true
 }
 
 // checkFailed is an [EventHandler] that checks if any test has failed
