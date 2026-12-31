@@ -60,6 +60,7 @@ const (
 	gomodsName    = "__gomods"
 	cargohomeName = "__cargohome"
 	pipDepsName   = "__pipdeps"
+	mavenRepoName = "__mavenrepo"
 )
 
 func sources(worker llb.State, spec *dalec.Spec, sOpt dalec.SourceOpts, opts ...llb.ConstraintsOpt) map[string]llb.State {
@@ -79,6 +80,7 @@ func sources(worker llb.State, spec *dalec.Spec, sOpt dalec.SourceOpts, opts ...
 	}
 
 	pipDepsSt := spec.PipDeps(sOpt, worker, opts...)
+	mavenSt := spec.MavenDeps(sOpt, worker, opts...)
 
 	if gomodSt != nil {
 		out[gomodsName] = *gomodSt
@@ -90,6 +92,10 @@ func sources(worker llb.State, spec *dalec.Spec, sOpt dalec.SourceOpts, opts ...
 
 	if pipDepsSt != nil {
 		out[pipDepsName] = *pipDepsSt
+	}
+
+	if mavenSt != nil {
+		out[mavenRepoName] = *mavenSt
 	}
 
 	return out
@@ -363,6 +369,13 @@ func createBuildScript(spec *dalec.Spec, opts ...llb.ConstraintsOpt) llb.State {
 		fmt.Fprintln(buf, "  fi")
 		fmt.Fprintln(buf, "done")
 		fmt.Fprintln(buf, "")
+	}
+
+	if spec.HasMavens() {
+		// Use the generated Maven repository offline (Maven 3.9 and later read MAVEN_ARGS),
+		// and tell the build steps where it is, so that they can add files to it.
+		fmt.Fprintln(buf, `export MAVEN_REPO_LOCAL="$(pwd)/`+mavenRepoName+`"`)
+		fmt.Fprintln(buf, `export MAVEN_ARGS="--offline -Dmaven.repo.local=${MAVEN_REPO_LOCAL}${MAVEN_ARGS:+ ${MAVEN_ARGS}}"`)
 	}
 
 	for i, step := range spec.Build.Steps {

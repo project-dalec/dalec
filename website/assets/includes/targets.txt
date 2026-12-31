@@ -40,6 +40,7 @@ bookworm/testing/container       Builds a container image for testing purposes o
 bookworm/worker                  Builds the worker image.
 debug/cargohome                  Outputs all the Cargo dependencies for the spec
 debug/gomods                     Outputs all the gomodule dependencies for the spec
+debug/maven                      Outputs the Maven repository generated for the spec
 debug/patched-sources            Outputs all patched sources from a dalec spec file.
 debug/pip                        Outputs all the pip dependencies for the spec
 debug/resolve                    Outputs the resolved dalec spec file with build args applied.

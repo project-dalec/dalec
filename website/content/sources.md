@@ -377,7 +377,7 @@ Build sources are considered to be "directory" sources.
 ## Generators
 
 Generators are used to generate a source from another source.
-Currently the generators supported are `gomod`, `cargohome`, `pip`, and `nodemod`.
+Currently the generators supported are `gomod`, `cargohome`, `pip`, `nodemod`, and `maven`.
 
 ## Build-time source filters
 
@@ -723,6 +723,65 @@ This will run `npm install` in both the `frontend` and `backend` directories, en
 The `nodemod` generator uses `npm` under the hood to fetch dependencies.
 Depending on the dependencies being fetched, this may result in platform-specific binaries being included in the source
 which makes the produced source packages impure and not portable across different CPU architectures.
+{{< /callout >}}
+
+### Maven
+
+The `maven` generator fills a Maven local repository with the dependencies of a Maven project, so that Maven can build without network access.
+It runs `mvn dependency:go-offline` in the source with network access, using the `mvn` from the build dependencies, so add Maven and a JDK to the build dependencies.
+
+Adding a maven generator to 1 or more sources causes the following to occur automatically:
+
+1. Run `mvn dependency:go-offline` (or the configured goals) in the source, after its patches are applied
+2. Put everything Maven downloads in a single Maven local repository
+3. During the build, set `MAVEN_REPO_LOCAL` to the repository and `MAVEN_ARGS` to `--offline -Dmaven.repo.local=$MAVEN_REPO_LOCAL`, keeping any `MAVEN_ARGS` from `build.env`
+
+```yaml
+sources:
+  java-app:
+    git:
+      url: https://github.com/example/java-app.git
+      commit: v1.0.0
+    generate:
+      - maven:
+          # The profiles and properties the build uses, so that the same dependencies are resolved
+          args: ["-Pdist", "-Dnetty.version=4.2.21.Final"]
+
+dependencies:
+  build:
+    maven: {}
+    msopenjdk-21: {}
+```
+
+The `maven` generator supports the following configuration options:
+
+- `paths`: The directories to run `mvn` in, relative to the generator subpath (default: `["."]`)
+- `args`: Extra arguments for `mvn`, such as profiles (`-P`), properties (`-D`) or a settings file (`-s`)
+- `goals`: The goals that resolve the dependencies (default: `["dependency:go-offline"]`)
+
+Maven runs each goal with the project's configuration of its plugin, including the plugin version that the project pins and any `default-cli` execution configuration, which applies to goals run from the command line and can leave out dependencies (for example `<includeScope>runtime</includeScope>`).
+To run another version without that configuration, give the full plugin coordinates and an execution id that the project doesn't define, for example `org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline@dalec`.
+
+`dependency:go-offline` resolves the project's dependencies and plugins, but not the artifacts that some plugins resolve only while they run, such as a compiler bridge or a `protoc` binary.
+Add each file that the offline build reports missing as an `http` source with a digest, and copy it into the repository before running Maven:
+
+```yaml
+sources:
+  protoc:
+    http:
+      url: https://repo1.maven.org/maven2/com/google/protobuf/protoc/4.33.5/protoc-4.33.5-linux-x86_64.exe
+      digest: sha256:<digest of the file>
+
+build:
+  steps:
+    - command: |
+        install -D -m 0755 protoc "$MAVEN_REPO_LOCAL/com/google/protobuf/protoc/4.33.5/protoc-4.33.5-linux-x86_64.exe"
+        cd java-app && mvn package
+```
+
+{{< callout type="info" >}}
+Maven 3.9 and later read `MAVEN_ARGS`. With older versions, pass it on the command line, for example `mvn $MAVEN_ARGS package`.
+The repository can hold platform-specific files, such as native libraries or binaries for the build platform.
 {{< /callout >}}
 
 ## Patches

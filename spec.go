@@ -419,6 +419,33 @@ type GeneratorPip struct {
 	_sourceMap *sourceMap `yaml:"-" json:"-"`
 }
 
+// GeneratorMaven is used to generate a Maven local repository with the
+// dependencies of a Maven project.
+//
+// The generator runs "mvn dependency:go-offline", or the configured goals, in
+// the project with network access, using mvn from the build dependencies. The
+// build then uses the repository offline: MAVEN_REPO_LOCAL is set to its path
+// and MAVEN_ARGS to "--offline -Dmaven.repo.local=$MAVEN_REPO_LOCAL", which
+// Maven 3.9 and later read. Files that the goals do not resolve, such as
+// artifacts that plugins resolve while they run, can be added as http sources
+// and copied into MAVEN_REPO_LOCAL by the build steps.
+type GeneratorMaven struct {
+	// Paths is the list of directories to run mvn in, relative to the
+	// generator subpath (default: ["."]).
+	Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
+
+	// Args are extra arguments for mvn, such as the profiles (-P) and
+	// properties (-D) that the build uses, so that the generator resolves the
+	// same dependencies as the build.
+	Args []string `yaml:"args,omitempty" json:"args,omitempty"`
+
+	// Goals are the Maven goals that resolve the dependencies
+	// (default: ["dependency:go-offline"]).
+	Goals []string `yaml:"goals,omitempty" json:"goals,omitempty"`
+
+	_sourceMap *sourceMap `yaml:"-" json:"-"`
+}
+
 // GeneratorNodeMod is used to generate a node module cache for Yarn or npm.
 type GeneratorNodeMod struct {
 	// Paths is the list of paths to run the generator on. Used to generate multi-module in a single source.
@@ -447,6 +474,9 @@ type SourceGenerator struct {
 
 	// NodeMod is the generic node module generator for npm.
 	NodeMod *GeneratorNodeMod `yaml:"nodemod,omitempty" json:"nodemod,omitempty" jsonschema:"oneof_required=nodemod"`
+
+	// Maven is the Maven local repository generator.
+	Maven *GeneratorMaven `yaml:"maven,omitempty" json:"maven,omitempty" jsonschema:"oneof_required=maven"`
 }
 
 // ArtifactBuild configures a group of steps that are run sequentially along with their outputs to build the artifact(s).

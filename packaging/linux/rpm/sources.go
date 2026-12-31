@@ -72,6 +72,14 @@ func buildScript(spec *dalec.Spec) string {
 		fmt.Fprintf(b, "export %s=\"%s\"\n", k, v)
 	}
 
+	if spec.HasMavens() {
+		// Use the generated Maven repository offline (Maven 3.9 and later read MAVEN_ARGS),
+		// and tell the build steps where it is, so that they can add files to it.
+		// This comes after the spec env so that MAVEN_ARGS set there are kept.
+		fmt.Fprintln(b, `export MAVEN_REPO_LOCAL="$(pwd)/`+mavenRepoName+`"`)
+		fmt.Fprintln(b, `export MAVEN_ARGS="--offline -Dmaven.repo.local=${MAVEN_REPO_LOCAL}${MAVEN_ARGS:+ ${MAVEN_ARGS}}"`)
+	}
+
 	for _, step := range t.Steps {
 		writeStep(b, step)
 	}
@@ -91,6 +99,7 @@ func Sources(worker llb.State, spec *dalec.Spec, sOpt dalec.SourceOpts, opts ...
 	gomodSt := spec.GomodDeps(sOpt, worker, withPG("Add gomod sources")...)
 	cargohomeSt := spec.CargohomeDeps(sOpt, worker, withPG("Add cargohome sources")...)
 	pipDepsSt := spec.PipDeps(sOpt, worker, withPG("Add pip sources")...)
+	mavenSt := spec.MavenDeps(sOpt, worker, withPG("Add maven sources")...)
 
 	if gomodSt != nil {
 		out = append(out, gomodSt.With(sourceTar(worker, gomodsName, withPG("Tar gomod deps")...)))
@@ -102,6 +111,10 @@ func Sources(worker llb.State, spec *dalec.Spec, sOpt dalec.SourceOpts, opts ...
 
 	if pipDepsSt != nil {
 		out = append(out, pipDepsSt.With(sourceTar(worker, pipDepsName, withPG("Tar pip deps")...)))
+	}
+
+	if mavenSt != nil {
+		out = append(out, mavenSt.With(sourceTar(worker, mavenRepoName, withPG("Tar maven deps")...)))
 	}
 
 	srcsWithNodeMods := spec.NodeModDeps(sOpt, worker, opts...)

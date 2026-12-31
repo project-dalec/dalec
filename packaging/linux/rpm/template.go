@@ -17,6 +17,7 @@ const (
 	gomodsName      = "__gomods"
 	cargohomeName   = "__cargohome"
 	pipDepsName     = "__pipdeps"
+	mavenRepoName   = "__mavenrepo"
 	buildScriptName = "build.sh"
 )
 
@@ -519,6 +520,16 @@ func (w *specWrapper) Sources() (fmt.Stringer, error) {
 		sourceIdx += 1
 	}
 
+	if w.Spec.HasMavens() {
+		if !w.SourceFilter.IsEmpty() {
+			if err := docSourceFilter(b, "Exclusions", w.SourceFilter.GlobalExcludes); err != nil {
+				return nil, err
+			}
+		}
+		fmt.Fprintf(b, "Source%d: %s.tar.gz\n", sourceIdx, mavenRepoName)
+		sourceIdx += 1
+	}
+
 	if len(w.Spec.Build.Steps) > 0 {
 		fmt.Fprintf(b, "Source%d: %s\n", sourceIdx, buildScriptName)
 	}
@@ -585,6 +596,10 @@ func (w *specWrapper) PrepareSources() (fmt.Stringer, error) {
 		if w.Spec.HasPips() {
 			fmt.Fprintf(b, "mkdir -p \"%%{_builddir}/%s\"\n", pipDepsName)
 			fmt.Fprintf(b, "tar -C \"%%{_builddir}/%s\" -xzf \"%%{_sourcedir}/%s.tar.gz\"\n", pipDepsName, pipDepsName)
+		}
+		if w.Spec.HasMavens() {
+			fmt.Fprintf(b, "mkdir -p \"%%{_builddir}/%s\"\n", mavenRepoName)
+			fmt.Fprintf(b, "tar -C \"%%{_builddir}/%s\" -xzf \"%%{_sourcedir}/%s.tar.gz\"\n", mavenRepoName, mavenRepoName)
 		}
 	})
 

@@ -3327,6 +3327,44 @@ func Value() string {
 		})
 	})
 
+	t.Run("maven", func(t *testing.T) {
+		t.Parallel()
+		ctx := startTestSpan(baseCtx, t)
+
+		spec := &dalec.Spec{
+			Name:        "test-build-with-maven",
+			Version:     "0.0.1",
+			Revision:    "1",
+			License:     "MIT",
+			Website:     "https://github.com/project-dalec/dalec",
+			Vendor:      "Dalec",
+			Packager:    "Dalec",
+			Description: "Testing container target with the maven generator",
+			Sources: map[string]dalec.Source{
+				"src": mavenFixtureSource(),
+			},
+			Dependencies: &dalec.PackageDependencies{
+				Build: map[string]dalec.PackageConstraints{
+					testConfig.GetPackage("maven"): {},
+				},
+			},
+			Build: dalec.ArtifactBuild{
+				// MAVEN_ARGS set in the spec must be kept.
+				Env: map[string]string{"MAVEN_ARGS": "-Ddalec.test=kept"},
+				Steps: []dalec.BuildStep{
+					{Command: `test "$MAVEN_ARGS" = "--offline -Dmaven.repo.local=$MAVEN_REPO_LOCAL -Ddalec.test=kept" || { echo "MAVEN_ARGS=$MAVEN_ARGS"; exit 1; }`},
+					// Maven before 3.9 does not read MAVEN_ARGS, so pass it on the command line too.
+					{Command: `cd src && mvn --batch-mode $MAVEN_ARGS dependency:copy-dependencies -DoutputDirectory=deps && test -f deps/javax.inject-1.jar`},
+				},
+			},
+		}
+
+		testEnv.RunTest(ctx, t, func(ctx context.Context, client gwclient.Client) {
+			req := newSolveRequest(withBuildTarget(testConfig.Target.Package), withSpec(ctx, t, spec))
+			solveT(ctx, t, client, req)
+		})
+	})
+
 	t.Run("pip", func(t *testing.T) {
 		t.Parallel()
 		ctx := startTestSpan(baseCtx, t)

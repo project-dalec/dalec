@@ -978,6 +978,117 @@ fn main() {
 `
 )
 
+// A Maven project with one small dependency, for the maven generator tests.
+// It pins maven-dependency-plugin to a version that older Maven releases run.
+const (
+	mavenFixtureDep     = "    <dependency><groupId>javax.inject</groupId><artifactId>javax.inject</artifactId><version>1</version></dependency>\n"
+	mavenFixtureJarPath = "javax/inject/javax.inject/1/javax.inject-1.jar"
+	mavenFixturePom     = `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>io.github.project-dalec.test</groupId>
+  <artifactId>maven-generator</artifactId>
+  <version>0.0.1</version>
+  <packaging>pom</packaging>
+  <dependencies>
+` + mavenFixtureDep + `  </dependencies>
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <version>3.6.1</version>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+</project>
+`
+
+	// mavenFixturePatch adds a second dependency to mavenFixturePom.
+	mavenFixturePatchedJarPath = "aopalliance/aopalliance/1.0/aopalliance-1.0.jar"
+	mavenFixturePatch          = "--- a/pom.xml\n+++ b/pom.xml\n@@ -8 +8,2 @@\n " + mavenFixtureDep +
+		"+    <dependency><groupId>aopalliance</groupId><artifactId>aopalliance</artifactId><version>1.0</version></dependency>\n"
+)
+
+func mavenFixtureSource() dalec.Source {
+	return dalec.Source{
+		Inline: &dalec.SourceInline{
+			Dir: &dalec.SourceInlineDir{
+				Files: map[string]*dalec.SourceInlineFile{
+					"pom.xml": {Contents: mavenFixturePom},
+				},
+			},
+		},
+		Generate: []*dalec.SourceGenerator{
+			{Maven: &dalec.GeneratorMaven{}},
+		},
+	}
+}
+
+// checkMavenRepo checks that the repository has the files and none of Maven's tracking files.
+func checkMavenRepo(ctx context.Context, t *testing.T, ref gwclient.Reference, files ...string) {
+	t.Helper()
+	for _, f := range files {
+		if _, err := ref.StatFile(ctx, gwclient.StatRequest{Path: f}); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		tracking := filepath.Join(filepath.Dir(f), "_remote.repositories")
+		if _, err := ref.StatFile(ctx, gwclient.StatRequest{Path: tracking}); err == nil {
+			t.Fatalf("%s should have been removed", tracking)
+		}
+	}
+}
+
+func TestSourceWithMaven(t *testing.T) {
+	t.Parallel()
+
+	spec := &dalec.Spec{
+		Name: "test-dalec-maven-generator",
+		Sources: map[string]dalec.Source{
+			"src": mavenFixtureSource(),
+		},
+	}
+
+	testEnv.RunTest(baseCtx, t, func(ctx context.Context, gwc gwclient.Client) {
+		res := solveT(ctx, t, gwc, newSolveRequest(withBuildTarget("debug/maven"), withSpec(ctx, t, spec)))
+		ref, err := res.SingleRef()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkMavenRepo(ctx, t, ref, mavenFixtureJarPath)
+	})
+}
+
+// debug/maven applies the patches of the generator source before it resolves the dependencies.
+func TestSourceWithMavenPatched(t *testing.T) {
+	t.Parallel()
+
+	spec := &dalec.Spec{
+		Name: "test-dalec-maven-generator-patched",
+		Sources: map[string]dalec.Source{
+			"src": mavenFixtureSource(),
+			"pom-patch": {
+				Inline: &dalec.SourceInline{
+					File: &dalec.SourceInlineFile{Contents: mavenFixturePatch},
+				},
+			},
+		},
+		Patches: map[string][]dalec.PatchSpec{
+			"src": {{Source: "pom-patch"}},
+		},
+	}
+
+	testEnv.RunTest(baseCtx, t, func(ctx context.Context, gwc gwclient.Client) {
+		res := solveT(ctx, t, gwc, newSolveRequest(withBuildTarget("debug/maven"), withSpec(ctx, t, spec)))
+		ref, err := res.SingleRef()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkMavenRepo(ctx, t, ref, mavenFixtureJarPath, mavenFixturePatchedJarPath)
+	})
+}
+
 func TestSourceWithCargohome(t *testing.T) {
 	t.Parallel()
 

@@ -20,6 +20,9 @@ const (
 	// Unique name that would not normally be in the spec
 	// This will get used to create the source tar for pip deps
 	pipDepsName = "xxxdalecPipDepsInternal"
+	// Unique name that would not normally be in the spec
+	// This will get used to create the source tar for maven deps
+	mavenRepoName = "xxxdalecMavenRepoInternal"
 )
 
 func mountSources(sources map[string]llb.State, dir string, mod func(string) string) llb.RunOption {
@@ -123,6 +126,12 @@ func SourcePackage(ctx context.Context, sOpt dalec.SourceOpts, worker llb.State,
 		pipDepsSt = &st
 	}
 
+	mavenSt := spec.MavenDeps(sOpt, worker, opts...)
+	if mavenSt != nil {
+		st := mavenSt.With(nestState(mavenRepoName, opts...))
+		mavenSt = &st
+	}
+
 	srcsWithNodeMods := spec.NodeModDeps(sOpt, worker, opts...)
 	sorted := dalec.SortMapKeys(srcsWithNodeMods)
 
@@ -140,6 +149,10 @@ func SourcePackage(ctx context.Context, sOpt dalec.SourceOpts, worker llb.State,
 
 	if pipDepsSt != nil {
 		sources[pipDepsName] = *pipDepsSt
+	}
+
+	if mavenSt != nil {
+		sources[mavenRepoName] = *mavenSt
 	}
 
 	patches := createPatches(spec, sources, worker, dr, opts...)
