@@ -3111,7 +3111,7 @@ func main() {
 		})
 	})
 
-	t.Run("go module replace", func(t *testing.T) {
+	t.Run("go module replace updates vendored binary", func(t *testing.T) {
 		t.Parallel()
 		ctx := startTestSpan(baseCtx, t)
 		pg := dalec.ProgressGroup("Setup gomod replace context")
@@ -3127,17 +3127,21 @@ import (
 )
 
 func main() {
-	fmt.Println(dep.Value())
+	fmt.Print(dep.Value)
 }
 `)), pg).
 			File(llb.Mkdir("/dep", 0o755), pg).
 			File(llb.Mkfile("/dep/go.mod", 0o644, []byte("module example.com/dep\n\ngo 1.18\n")), pg).
 			File(llb.Mkfile("/dep/dep.go", 0o644, []byte(`package dep
 
-func Value() string {
-	return "local dep"
-}
-`)), pg)
+import _ "embed"
+
+//go:embed value.bin
+var Value string
+`)), pg).
+			File(llb.Mkfile("/dep/value.bin", 0o644, []byte("local\x00dep")), pg).
+			File(llb.Mkdir("/vendor/example.com/dep", 0o755, llb.WithParents(true)), pg).
+			File(llb.Mkfile("/vendor/example.com/dep/value.bin", 0o644, []byte("stale\x00dep")), pg)
 
 		const contextName = "gomod-replace-package-test"
 
@@ -3174,8 +3178,8 @@ func Value() string {
 			Build: dalec.ArtifactBuild{
 				Steps: []dalec.BuildStep{
 					{Command: "grep -F 'replace example.com/dep => ./dep' ./src/go.mod"},
-					{Command: "cd ./src && go build"},
-					{Command: "test \"$(cd ./src && go run .)\" = 'local dep'"},
+					{Command: "cd ./src && go build -mod=vendor -o app ."},
+					{Command: "cd ./src && ./app > actual && cmp dep/value.bin actual"},
 				},
 			},
 		}

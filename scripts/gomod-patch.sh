@@ -150,9 +150,10 @@ EOF
     # Capture vendor directory diff only if vendor existed before
     if [ "$vendor_existed" = "true" ]; then
       echo "  Generating vendor directory diff"
-      # Generate diff using read-only original mount and fix paths for patch format
-      diff -Nur "$orig_vendor_path" "$vendor_path" | \
-        sed "s@--- $orig_vendor_path@--- a/$rel_vendor_path@g; s@+++ $vendor_path@+++ b/$rel_vendor_path@g" >> "$PATCH_PATH" || true
+      # --text keeps NUL-containing assets in unified hunks that patch can apply.
+      diff -Nur --text "$orig_vendor_path" "$vendor_path" > "$PATCH_PATH.vendor" || [ "$?" -eq 1 ]
+      sed "s@^--- $orig_vendor_path@--- a/$rel_vendor_path@; s@^+++ $vendor_path@+++ b/$rel_vendor_path@" "$PATCH_PATH.vendor" >> "$PATCH_PATH"
+      rm "$PATCH_PATH.vendor"
     fi
   fi
 done

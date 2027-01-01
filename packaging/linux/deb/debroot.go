@@ -141,10 +141,9 @@ func Debroot(ctx context.Context, sOpt dalec.SourceOpts, spec *dalec.Spec, worke
 	debian := base.
 		File(llb.Mkdir(filepath.Join(dir, "source"), 0o755), opts...).
 		File(llb.Mkfile(filepath.Join(dir, "source/format"), 0o640, []byte(sourceFormat)), opts...).
-		File(llb.Mkdir(filepath.Join(dir, "dalec"), 0o755), opts...).
-		File(llb.Mkfile(filepath.Join(dir, "source/include-binaries"), 0o640, append([]byte("dalec"), '\n')), opts...)
+		File(llb.Mkdir(filepath.Join(dir, "dalec"), 0o755), opts...)
 
-	states := []llb.State{control, rules, changelog, debian}
+	states := []llb.State{control, rules, changelog}
 	states = append(states, installers...)
 
 	dalecDir := base.
@@ -178,12 +177,21 @@ func Debroot(ctx context.Context, sOpt dalec.SourceOpts, spec *dalec.Spec, worke
 		states = append(states, dalecDir.File(llb.Mkfile(filepath.Join(dir, name), 0o700, postinst), opts...))
 	}
 
-	patchDir := dalecDir.File(llb.Mkdir(filepath.Join(dir, "dalec/patches"), 0o755), opts...)
-	sorted := dalec.SortMapKeys(spec.Patches)
-	for _, name := range sorted {
-		pls := sourcePatchesDir(sOpt, patchDir, filepath.Join(dir, "dalec/patches"), name, spec, opts...)
-		states = append(states, pls...)
+	// Both the original patches and the merged quilt patch can contain NUL bytes.
+	binaries := bytes.NewBufferString("dalec\n")
+	if len(spec.Patches) > 0 {
+		fmt.Fprintln(binaries, filepath.Join(dir, "patches/dalec-changes.patch"))
 	}
+	patchesPath := filepath.Join(dir, "dalec/patches")
+	patchDir := dalecDir.File(llb.Mkdir(patchesPath, 0o755), opts...)
+	for name, patches := range dalec.SortedMapIter(spec.Patches) {
+		pls := sourcePatchesDir(sOpt, patchDir, patchesPath, name, spec, opts...)
+		states = append(states, pls...)
+		for _, patch := range patches {
+			fmt.Fprintln(binaries, filepath.Join(patchesPath, name, patch.Source, patch.Path))
+		}
+	}
+	states = append(states, debian.File(llb.Mkfile(filepath.Join(dir, "source/include-binaries"), 0o640, binaries.Bytes()), opts...))
 
 	return dalec.MergeAtPath(in, states, "/", opts...)
 }
