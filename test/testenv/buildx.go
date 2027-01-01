@@ -455,34 +455,46 @@ func (b *BuildxEnv) runTestWithStatus(ctx context.Context, t *testing.T, f TestF
 	c, err := b.Buildkit(ctx)
 	assert.NilError(t, err)
 
-	var so client.SolveOpt
-	err = setSolveOpts(cfg, &so)
-	assert.NilError(t, err)
-
 	ctx, cancel := context.WithCancel(ctx)
 
 	go func() {
-		_, err := c.Build(ctx, so, "", func(ctx context.Context, gwc gwclient.Client) (_ *gwclient.Result, retErr error) {
-			defer func() {
-				if r := recover(); r != nil {
-					retErr = fmt.Errorf("panic in test build function: %v", r)
+		defer close(ch)
+
+		err := runBuildWithRetry(ctx, t, defaultMaxSolveRetries, defaultRetryBaseDelay,
+			func(ctx context.Context, buildFn gwclient.BuildFunc) error {
+				var so client.SolveOpt
+				if err := setSolveOpts(cfg, &so); err != nil {
+					return err
 				}
-			}()
 
-			gwc = withCurrentFrontend(gwc, &clientForceDalecWithInput{gwc})
-			b.mu.Lock()
-			for id, f := range b.refs {
-				gwc = wrapWithInput(gwc, id, f)
-			}
-			b.mu.Unlock()
-			gwc = withDeterminismCheck(gwc, t)
-			f(ctx, gwc)
-			return gwclient.NewResult(), nil
-		}, ch)
+				attemptCh := make(chan *client.SolveStatus)
+				var forwardWg sync.WaitGroup
+				forwardWg.Go(func() {
+					for st := range attemptCh {
+						select {
+						case ch <- st:
+						case <-ctx.Done():
+						}
+					}
+				})
 
+				_, err := c.Build(ctx, so, "", buildFn, attemptCh)
+				forwardWg.Wait()
+				return err
+			},
+			func(gwc gwclient.Client) gwclient.Client {
+				gwc = withCurrentFrontend(gwc, &clientForceDalecWithInput{gwc})
+				b.mu.Lock()
+				for id, fn := range b.refs {
+					gwc = wrapWithInput(gwc, id, fn)
+				}
+				b.mu.Unlock()
+				return withDeterminismCheck(gwc, t)
+			},
+			f,
+		)
 		if err != nil {
 			errCh <- err
-			return
 		}
 	}()
 

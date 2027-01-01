@@ -76,3 +76,25 @@ func TestUrlEncodeNewlineReader(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, string(output), "line1%0Aline2%0Aline3")
 }
+
+func TestAttrAnnotationHandler_HandleEvent(t *testing.T) {
+	var output bytes.Buffer
+	handler := &attrAnnotationHandler{out: &output}
+
+	events := []*TestEvent{
+		{Action: "run", Package: "example/pkg", Test: "TestPassing"},
+		{Action: "attr", Package: "example/pkg", Test: "TestPassing", Key: "warning", Value: "retrying 100% transient error"},
+		{Action: "attr", Package: "example/pkg", Test: "TestPassing", Key: "notice", Value: "some notice"},
+		{Action: "attr", Package: "example/pkg", Test: "TestPassing", Key: "ignored", Value: "should not emit"},
+		{Action: "pass", Package: "example/pkg", Test: "TestPassing"},
+	}
+
+	for _, ev := range events {
+		assert.NilError(t, handler.HandleEvent(ev))
+	}
+
+	expected := "::warning title=TestPassing::retrying 100%25 transient error\n" +
+		"::notice title=TestPassing::some notice\n" +
+		"::debug::unhandled test attr: test=TestPassing key=ignored value=should not emit\n"
+	assert.Equal(t, output.String(), expected)
+}
